@@ -297,6 +297,103 @@ it('stores the customer code normalized even when typed with spaces, symbols or 
     expect($event->flash_cardcode)->toBe('CLI001X');
 });
 
+it('stores multiple customer codes normalized, deduplicated and separated by comma', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['flash_cardcode' => ' cli-001, CLI-002 ,cli001, --- / --- ']),
+    );
+
+    expect($event->flash_cardcode)->toBe('CLI001,CLI002');
+});
+
+it('adds and removes multiple customer codes from the flash page', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Customer::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'cardcode' => 'C-1001',
+        'name' => 'Cliente Uno',
+    ]);
+
+    Customer::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'cardcode' => 'C-1002',
+        'name' => 'Cliente Dos',
+    ]);
+
+    Livewire::test('pages::collection-flash')
+        ->set('flashCardcode', 'C100')
+        ->call('selectMatch', 'C-1001')
+        ->assertSet('selectedCustomers', [
+            ['cardcode' => 'C1001', 'name' => 'Cliente Uno'],
+        ])
+        ->assertSet('flashCustomerName', 'Cliente Uno')
+        ->set('flashCardcode', 'C100')
+        ->call('selectMatch', 'C-1002')
+        ->assertSet('selectedCustomers', [
+            ['cardcode' => 'C1001', 'name' => 'Cliente Uno'],
+            ['cardcode' => 'C1002', 'name' => 'Cliente Dos'],
+        ])
+        ->assertSet('flashCustomerName', 'Cliente Uno, Cliente Dos')
+        ->call('removeSelected', 'C1001')
+        ->assertSet('selectedCustomers', [
+            ['cardcode' => 'C1002', 'name' => 'Cliente Dos'],
+        ])
+        ->assertSet('flashCustomerName', 'Cliente Dos');
+});
+
+it('adds a typed customer code that is not in the portfolio', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-flash')
+        ->set('flashCardcode', ' cli 900 ')
+        ->call('addTypedCode')
+        ->assertSet('selectedCustomers', [
+            ['cardcode' => 'CLI900', 'name' => ''],
+        ])
+        ->assertSet('flashCardcode', '');
+});
+
+it('saves multiple selected customer codes with their concatenated names', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Customer::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'cardcode' => 'C-2001',
+        'name' => 'Cliente Uno',
+    ]);
+
+    Customer::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'cardcode' => 'C-2002',
+        'name' => 'Cliente Dos',
+    ]);
+
+    Livewire::test('pages::collection-flash')
+        ->set('flashCardcode', 'C200')
+        ->call('selectMatch', 'C-2001')
+        ->set('flashCardcode', 'C200')
+        ->call('selectMatch', 'C-2002')
+        ->set('amount', '25')
+        ->set('flashInvoiceNumber', 'FAC-5005')
+        ->set('paymentMethod', PaymentMethod::Cash->value)
+        ->set('collectedOn', now()->toDateString())
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $event = CollectionEvent::query()->where('flash_invoice_number', 'FAC-5005')->firstOrFail();
+
+    expect($event->flash_cardcode)->toBe('C2001,C2002')
+        ->and($event->flash_customer_name)->toBe('Cliente Uno, Cliente Dos');
+});
+
 it('rejects a customer code without alphanumeric characters', function () {
     $scenario = flashScenario();
     $this->actingAs($scenario['seller']);

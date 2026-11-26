@@ -1,7 +1,12 @@
 <?php
 
+use App\Enums\CollectionStatus;
+use App\Enums\Permission;
 use App\Models\HeroSlide;
 use App\Models\Tenant;
+use App\Models\User;
+use App\Queries\CashSessionQuery;
+use App\Queries\CollectionQuery;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -12,282 +17,567 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
         $user = auth()->user();
         $membership = $user->currentMembership();
 
+        $isSeller = $membership?->role?->sells() ?? false;
+        $isSuperior = $membership?->role?->canApprove() ?? false;
+
+        $today = now()->toDateString();
+
+        $collectionSummary = app(CollectionQuery::class)->summaryByCurrency($user, [
+            'from' => $today,
+            'to' => $today,
+        ]);
+
+        $pendingSummary = $isSuperior ? app(CollectionQuery::class)->summaryByCurrency($user, ['status' => CollectionStatus::Pending->value]) : null;
+
+        $cashSummary = $isSuperior ? app(CashSessionQuery::class)->summary($user) : null;
+
+        $ranking = $isSuperior ? app(CollectionQuery::class)->for($user)->whereDate('collected_on', $today)->where('status', CollectionStatus::Accepted)->select('seller_user_id')->selectRaw('count(*) as collections_count')->selectRaw('sum(amount) as total_amount')->groupBy('seller_user_id')->with('seller:id,name')->orderByDesc('total_amount')->limit(5)->get() : collect();
+
         return $this->view()->with([
             'membership' => $membership,
             'tenant' => $membership === null ? null : Tenant::find($membership->tenant_id),
-            'canApprove' => $membership?->role->canApprove() ?? false,
-            'canManageTenant' => $membership?->role->canManageTenant() ?? false,
+            'canApprove' => $isSuperior,
+            'canManageTenant' => $membership?->role?->canManageTenant() ?? false,
+            'canCreateFlash' => $user->can(Permission::CollectionsCreateFlash->value),
+            'isSeller' => $isSeller && !$isSuperior,
+            'isSuperior' => $isSuperior,
+            'today' => $today,
+            'collectionSummary' => $collectionSummary,
+            'pendingSummary' => $pendingSummary,
+            'cashSummary' => $cashSummary,
+            'ranking' => $ranking,
             'heroSlides' => HeroSlide::query()
                 ->published()
                 ->inDisplayOrder()
                 ->get(['title', 'body'])
-                ->map(fn (HeroSlide $slide): array => [
-                    'title' => $slide->title,
-                    'body' => $slide->body,
-                ])
+                ->map(
+                    fn(HeroSlide $slide): array => [
+                        'title' => $slide->title,
+                        'body' => $slide->body,
+                    ],
+                )
                 ->all(),
         ]);
     }
 };
 ?>
-<div class="space-y-8 sm:space-y-10">
+<div class="space-y-6 sm:space-y-8 lg:space-y-10">
+
+    <h1 class="sr-only">Inicio</h1>
+
     <x-hero-slides :slides="$heroSlides" :session-key="session()->getId()" />
 
-    <section
-        class="relative isolate overflow-hidden rounded-3xl border border-line bg-gradient-to-br from-surface via-surface to-brand-50/70 shadow-card">
-        <div class="pointer-events-none absolute -right-16 -top-20 size-72 rounded-full bg-brand-500/10 blur-3xl"></div>
-        <div class="pointer-events-none absolute -bottom-28 left-1/3 size-56 rounded-full bg-mint-400/10 blur-3xl"></div>
 
-        <div class="relative grid gap-6 p-5 sm:p-8 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-center lg:p-10">
-            <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                    <span
-                        class="inline-flex max-w-full items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-800">
-                        <span class="size-1.5 shrink-0 rounded-full bg-brand-500"></span>
-                        <span class="truncate">{{ $tenant?->name ?? 'Sin empresa activa' }}</span>
-                    </span>
-
-                    <span
-                        class="inline-flex items-center gap-2 rounded-full border border-line bg-surface/70 px-3 py-1.5 text-xs font-medium text-muted">
-                        <svg class="size-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                            aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Z" />
-                        </svg>
-                        {{ now()->format('d/m/Y') }}
-                    </span>
-                </div>
-
-                <h1 class="mt-5 text-2xl font-semibold tracking-[-0.03em] text-ink sm:text-4xl">
-                    Hola, {{ auth()->user()->name }}
-                </h1>
-
-                <p class="mt-2 max-w-xl text-sm leading-6 text-muted sm:text-base">
-                    Este es el punto de partida para la gestión de cartera, cobros y arqueos de
-                    {{ $tenant?->code ?? 'tu empresa' }}.
-                </p>
-
-                <div class="mt-6 grid gap-2 sm:grid-cols-3">
-                    <div class="min-w-0 rounded-xl border border-line bg-surface/75 px-3.5 py-3">
-                        <p class="text-[11px] font-semibold uppercase tracking-wider text-muted">Rol</p>
-                        <p class="mt-1 truncate text-sm font-semibold text-ink"
-                            title="{{ $membership?->role?->label() ?? '—' }}">
-                            {{ $membership?->role?->label() ?? '—' }}
-                        </p>
-                    </div>
-
-                    <div class="min-w-0 rounded-xl border border-line bg-surface/75 px-3.5 py-3">
-                        <p class="text-[11px] font-semibold uppercase tracking-wider text-muted">Moneda</p>
-                        <p class="mt-1 truncate text-sm font-semibold text-ink">
-                            {{ $tenant?->local_currency ?? '—' }}
-                        </p>
-                    </div>
-
-                    <div class="min-w-0 rounded-xl border border-line bg-surface/75 px-3.5 py-3">
-                        <p class="text-[11px] font-semibold uppercase tracking-wider text-muted">Zona horaria</p>
-                        <p class="mt-1 truncate text-sm font-semibold text-ink" title="{{ $tenant?->timezone ?? '—' }}">
-                            {{ $tenant?->timezone ?? '—' }}
-                        </p>
-                    </div>
-                </div>
-            </div>
-
-            <aside class="rounded-2xl border border-line bg-surface/85 p-4 shadow-sm backdrop-blur sm:p-5">
-                <div class="flex items-center gap-3">
-                    <span
-                        class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700">
-                        <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                d="M4 6h16M4 12h16M4 18h16" />
-                        </svg>
-                    </span>
-                    <div>
-                        <h2 class="text-sm font-semibold text-ink">Accesos directos</h2>
-                        <p class="mt-0.5 text-xs text-muted">Atajos para tu operación diaria.</p>
-                    </div>
-                </div>
-
-                <div class="mt-4 grid gap-2">
-                    <a href="{{ route('portfolio') }}" wire:navigate class="btn btn-primary w-full justify-between">
-                        <span class="inline-flex items-center gap-2">
-                            <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                    d="M4 5h7v6H4V5Zm9 0h7v6h-7V5ZM4 13h7v6H4v-6Zm9 0h7v6h-7v-6Z" />
-                            </svg>
-                            Ver cartera
-                        </span>
-                        <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                d="M5 12h14m-6-6 6 6-6 6" />
-                        </svg>
-                    </a>
-
-                    @if ($membership?->role->sells())
-                        <a href="{{ route('collections.create') }}" wire:navigate
-                            class="btn btn-outline w-full justify-between">
-                            <span class="inline-flex items-center gap-2">
-                                <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                    aria-hidden="true">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                        d="M12 8v8m-4-4h8M5 4h14a1 1 0 0 1 1 1v14H4V5a1 1 0 0 1 1-1Z" />
-                                </svg>
-                                Registrar cobro
-                            </span>
-                            <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                    d="M5 12h14m-6-6 6 6-6 6" />
-                            </svg>
-                        </a>
-                    @endif
-
-                    @if ($canManageTenant)
-                        <a href="{{ route('admin.users') }}" wire:navigate
-                            class="btn btn-outline w-full justify-between">
-                            <span class="inline-flex items-center gap-2">
-                                <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                    aria-hidden="true">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                        d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m7-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-                                </svg>
-                                Gestionar usuarios
-                            </span>
-                            <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                    d="M5 12h14m-6-6 6 6-6 6" />
-                            </svg>
-                        </a>
-                    @endif
-                </div>
-            </aside>
-        </div>
-    </section>
-
+    {{-- ============================================================================
+        Datos derivados
+    ============================================================================ --}}
     @php
-        $modules = array_values(
+        $money = fn(string|int|float|null $value): string => number_format((float) $value, 2, ',', '.');
+        $num = fn(string|int|float|null $value): string => number_format((float) $value, 0, ',', '.');
+
+        $todayPendingCount = (int) $collectionSummary->sum('pending_count');
+        $todayAcceptedCount = (int) $collectionSummary->sum('accepted_count');
+        $todayRejectedCount = (int) $collectionSummary->sum('rejected_count');
+        $todayCancelledCount = (int) $collectionSummary->sum('cancelled_count');
+        $todayTotalCount = (int) $collectionSummary->sum('collections_count');
+
+        $approvalRate = $todayTotalCount > 0 ? (int) round(($todayAcceptedCount * 100) / $todayTotalCount) : null;
+
+        $statusSegments = [
+            ['label' => 'Aceptados', 'count' => $todayAcceptedCount, 'color' => 'bg-emerald-400'],
+            ['label' => 'En revisión', 'count' => $todayPendingCount, 'color' => 'bg-amber-400'],
+            ['label' => 'Rechazados', 'count' => $todayRejectedCount, 'color' => 'bg-rose-400'],
+            ['label' => 'Anulados', 'count' => $todayCancelledCount, 'color' => 'bg-white/30'],
+        ];
+
+        /* Normaliza filas currency total, para hoy y ayer */
+        $byCurrency = static function ($rows, array $keys) {
+            return collect($rows)->mapWithKeys(function ($row) use ($keys) {
+                $currency = data_get($row, 'currency');
+
+                if ($currency === null || $currency === '') {
+                    return [];
+                }
+
+                foreach ($keys as $key) {
+                    $value = data_get($row, $key);
+
+                    if ($value !== null) {
+                        return [(string) $currency => (float) $value];
+                    }
+                }
+
+                return [(string) $currency => 0.0];
+            });
+        };
+
+        $valueKeys = ['accepted_total', 'total', 'amount'];
+
+        $todayByCurrency = $byCurrency($collectionSummary, $valueKeys);
+        $yesterdayByCurrency = $byCurrency($yesterdaySummary ?? [], $valueKeys);
+
+        $currencies = $todayByCurrency->keys()->merge($yesterdayByCurrency->keys())->unique()->sort()->values();
+
+        $countValue = static function ($value): int {
+            if (is_numeric($value)) {
+                return (int) $value;
+            }
+
+            return (int) collect($value)->sum(function ($row) {
+                if (is_numeric($row)) {
+                    return (float) $row;
+                }
+
+                foreach (['count', 'receipts_count', 'accepted_count', 'collections_count', 'total'] as $key) {
+                    $v = data_get($row, $key);
+
+                    if ($v !== null) {
+                        return (float) $v;
+                    }
+                }
+
+                return 0;
+            });
+        };
+
+        $yesterdayAcceptedCount = (int) collect($yesterdaySummary ?? [])->sum(function ($row) {
+            return (int) (data_get($row, 'accepted_count') ?? (data_get($row, 'collections_count') ?? 0));
+        });
+
+        $receiptsToday = $countValue($receiptsToday ?? ($receiptsCount ?? $todayAcceptedCount));
+        $receiptsYesterday = $countValue($receiptsYesterday ?? $yesterdayAcceptedCount);
+        $receiptsDiff = $receiptsToday - $receiptsYesterday;
+
+        $receiptsBase = max($receiptsToday, $receiptsYesterday);
+        $receiptsPct = $receiptsBase > 0 ? (int) round(($receiptsToday * 100) / $receiptsBase) : 0;
+
+        $rankingMax = (float) ($ranking->max('total_amount') ?: 0);
+
+        $initials = static fn(?string $name): string => collect(preg_split('/\s+/', trim((string) $name)))
+            ->filter()
+            ->take(2)
+            ->map(fn(string $word): string => mb_strtoupper(mb_substr($word, 0, 1)))
+            ->implode('');
+
+        $quickActions = array_values(
             array_filter([
-                [
-                    'title' => 'Cartera',
-                    'description' => 'Facturas pendientes y saldos por cliente.',
-                    'icon' => 'M3 13h8V3H3v10Zm10 8h8V3h-8v18ZM3 21h8v-6H3v6Z',
-                    'route' => route('portfolio'),
-                ],
-                [
-                    'title' => 'Cobros',
-                    'description' => 'Comprobantes de cobro y aplicaciones de SAP.',
-                    'icon' => 'M12 6v12m-4-9h8M5 21h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2Z',
-                    'route' => route('receipts'),
-                ],
-                [
-                    'title' => 'Cobranzas',
-                    'description' => 'Registro y conciliación de cobros informados.',
-                    'icon' => 'M12 6v12m-4-9h8M5 21h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2Z',
-                    'route' => route('collections.index'),
-                ],
-                [
-                    'title' => 'Arqueos',
-                    'description' => 'Apertura, cierre y aprobación de cajas.',
-                    'icon' =>
-                        'M4 7h16M4 12h16M4 17h10M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z',
-                    'route' => route('cash-sessions.index'),
-                ],
-                $canApprove
+                $canCreateFlash
                     ? [
-                        'title' => 'Cartera por vendedor',
-                        'description' => 'Saldos agrupados por representante de ventas.',
-                        'icon' =>
-                            'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
-                        'route' => route('portfolio.by-rep'),
+                        'label' => 'Cobros flash',
+                        'icon' => 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
+                        'route' => route('collections.flash'),
+                        'primary' => true,
                     ]
                     : null,
-                $canApprove
+                $membership?->role->sells()
                     ? [
-                        'title' => 'Verificación QR',
-                        'description' => 'Comprobantes verificables de forma pública.',
-                        'icon' => 'M4 4h6v6H4V4Zm10 0h6v6h-6V4ZM4 14h6v6H4v-6Zm10 3h3v3M14 14h3',
-                        'route' => route('admin.verification-codes'),
+                        'label' => 'Registrar cobro',
+                        'icon' =>
+                            'M12 8v8m-4-4h8M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z',
+                        'route' => route('collections.create'),
+                        'primary' => false,
+                    ]
+                    : null,
+                [
+                    'label' => 'Ver cartera',
+                    'icon' => 'M4 5h7v6H4V5Zm9 0h7v6h-7V5ZM4 13h7v6H4v-6Zm9 0h7v6h-7v-6Z',
+                    'route' => route('portfolio'),
+                    'primary' => true,
+                ],
+                $canManageTenant
+                    ? [
+                        'label' => 'Gestionar usuarios',
+                        'icon' =>
+                            'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m7-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+                        'route' => route('admin.users'),
+                        'primary' => false,
                     ]
                     : null,
             ]),
         );
     @endphp
 
-    <section aria-labelledby="modules-heading">
-        <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-                <p class="eyebrow">Operación diaria</p>
-                <h2 id="modules-heading" class="mt-1 text-xl font-semibold tracking-tight text-ink">
-                    Módulos
+
+
+    {{-- ============================================================================
+        Contexto + accesos directos
+    ============================================================================ --}}
+    <section aria-label="Empresa y accesos directos"
+        class="grid gap-4 rounded-3xl border border-line bg-surface p-4 shadow-card sm:p-5">
+
+        {{-- Empresa · fecha --}}
+        <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+            <span
+                class="inline-grid min-w-0 max-w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-2 justify-self-start rounded-full border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-800">
+                <span class="size-1.5 rounded-full bg-brand-500"></span>
+                <span class="truncate">{{ $tenant?->name ?? 'Sin empresa activa' }}</span>
+            </span>
+
+            <span class="inline-grid grid-cols-[auto_auto] items-center gap-1.5 text-xs font-medium text-muted">
+                <svg class="size-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                        d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Z" />
+                </svg>
+                {{ now()->format('d/m/Y') }}
+            </span>
+        </div>
+
+        {{-- Accesos directos: auto-fit, nunca desborda y se adapta a 1–4 botones --}}
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2">
+            @foreach ($quickActions as $action)
+                <a href="{{ $action['route'] }}" wire:navigate wire:key="quick-{{ $action['label'] }}"
+                    class="btn {{ $action['primary'] ? 'btn-primary' : 'btn-outline' }} min-w-0 w-full">
+                    <span class="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 text-left">
+                        <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                d="{{ $action['icon'] }}" />
+                        </svg>
+                        <span class="truncate">{{ $action['label'] }}</span>
+                        <svg class="size-4 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                            aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                d="M5 12h14m-6-6 6 6-6 6" />
+                        </svg>
+                    </span>
+                </a>
+            @endforeach
+        </div>
+    </section>
+
+
+
+    {{-- ============================================================================
+        Resumen del día
+    ============================================================================ --}}
+    <section aria-labelledby="stats-heading" class="grid gap-3 sm:gap-4">
+
+        <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end sm:gap-4">
+            <div class="min-w-0">
+                <p class="eyebrow">Resumen de hoy</p>
+                <h2 id="stats-heading" class="mt-1 text-lg font-semibold tracking-tight text-ink sm:text-xl">
+                    {{ $isSuperior ? 'Recaudación total del día' : 'Mis cobros del día' }}
                 </h2>
             </div>
 
-            <div class="flex items-center gap-3">
-                <p class="text-sm text-muted">Accesos disponibles según tu rol.</p>
-                <span class="rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-muted">
-                    {{ count($modules) }}
+            <span
+                class="inline-grid max-w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 justify-self-start rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted sm:justify-self-end">
+                <span class="size-1.5 rounded-full {{ $isSuperior ? 'bg-brand-500' : 'bg-mint-400' }}"></span>
+                <span class="truncate">
+                    {{ $isSuperior ? 'Vista global · todos los vendedores' : 'Vista personal · solo tus cobros' }}
+                </span>
+            </span>
+        </div>
+
+
+        {{-- KPI principal --}}
+        <article
+            class="relative isolate grid gap-6 overflow-hidden rounded-3xl bg-ink p-5 text-white shadow-card sm:p-7">
+            <div class="pointer-events-none absolute -right-20 -top-24 size-64 rounded-full bg-brand-500/25 blur-3xl">
+            </div>
+            <div class="pointer-events-none absolute -bottom-24 -left-16 size-56 rounded-full bg-mint-400/10 blur-3xl">
+            </div>
+
+            {{-- Monto + tasa --}}
+            <div class="relative grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-6">
+                <div class="min-w-0">
+                    <p class="text-[11px] font-semibold uppercase tracking-widest text-white/50">
+                        {{ $isSuperior ? 'Recaudación aceptada hoy' : 'Mis cobros aceptados hoy' }}
+                    </p>
+
+                    <div class="mt-2 grid gap-1">
+                        @forelse ($collectionSummary as $row)
+                            <p wire:key="kpi-{{ $row->currency }}"
+                                class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-2">
+                                <span class="text-sm font-semibold text-white/50">{{ $row->currency }}</span>
+                                <span
+                                    class="text-2xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-4xl">
+                                    {{ $money($row->accepted_total) }}
+                                </span>
+                            </p>
+                        @empty
+                            <p class="text-2xl font-semibold text-white/30 sm:text-4xl">—</p>
+                        @endforelse
+                    </div>
+
+                    <p class="mt-2 text-xs text-white/50">
+                        {{ $num($todayTotalCount) }} operaciones registradas
+                    </p>
+                </div>
+
+                <div
+                    class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-2xl bg-white/[0.06] px-4 py-3 ring-1 ring-inset ring-white/10 sm:grid-cols-1 sm:gap-0.5">
+                    <p class="text-[10px] font-semibold uppercase tracking-wider text-white/50">Tasa de aprobación</p>
+                    <p class="text-2xl font-semibold tabular-nums">
+                        {{ $approvalRate !== null ? $approvalRate . '%' : '—' }}
+                    </p>
+                </div>
+            </div>
+
+            {{-- Distribución por estado --}}
+            <div class="relative grid gap-4">
+                @if ($todayTotalCount > 0)
+                    <div class="flex h-1.5 overflow-hidden rounded-full bg-white/10" role="img"
+                        aria-label="Distribución de cobros por estado">
+                        @foreach ($statusSegments as $segment)
+                            @if ($segment['count'] > 0)
+                                <div wire:key="seg-{{ $segment['label'] }}" class="{{ $segment['color'] }}"
+                                    style="flex: {{ $segment['count'] }} 1 0%"></div>
+                            @endif
+                        @endforeach
+                    </div>
+                @endif
+
+                <dl class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    @foreach ($statusSegments as $segment)
+                        <div wire:key="legend-{{ $segment['label'] }}"
+                            class="min-w-0 rounded-xl bg-white/[0.05] px-3 py-2.5 ring-1 ring-inset ring-white/10">
+                            <dt
+                                class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 text-[11px] text-white/60">
+                                <span class="size-1.5 rounded-full {{ $segment['color'] }}"></span>
+                                <span class="truncate">{{ $segment['label'] }}</span>
+                            </dt>
+                            <dd class="mt-1 text-lg font-semibold tabular-nums">
+                                {{ $num($segment['count']) }}
+                            </dd>
+                        </div>
+                    @endforeach
+                </dl>
+            </div>
+        </article>
+
+
+        {{-- ============================================================================
+            Comparativa hoy vs. ayer + recibos
+        ============================================================================ --}}
+        <article class="card grid gap-5 p-4 sm:p-6">
+
+            <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4">
+                <div class="min-w-0">
+                    <p class="stat-label">Comparativa diaria</p>
+                    <h3 class="mt-1 text-sm font-semibold tracking-tight text-ink sm:text-base">
+                        Recaudado hoy vs. ayer
+                    </h3>
+                </div>
+
+                <span
+                    class="inline-grid max-w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 justify-self-start rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-muted sm:justify-self-end">
+                    <span class="size-1.5 rounded-full bg-mint-400"></span>
+                    <span class="truncate">Corte {{ now()->format('H:i') }}</span>
                 </span>
             </div>
-        </div>
 
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            @foreach ($modules as $module)
-                @php
-                    $isAvailable = isset($module['route']);
-                    $tag = $isAvailable ? 'a' : 'article';
-                @endphp
+            <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
 
-                <{{ $tag }} wire:key="module-{{ $module['title'] }}"
-                    @if ($isAvailable) href="{{ $module['route'] }}"
-                        wire:navigate @endif
-                    class="group relative flex min-h-[200px] flex-col overflow-hidden rounded-2xl border border-line bg-surface p-5 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-brand-300 hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2">
+                {{-- Tabla por moneda --}}
+                <div class="grid min-w-0 gap-2">
                     <div
-                        class="pointer-events-none absolute -right-8 -top-8 size-28 rounded-full bg-brand-500/5 transition group-hover:bg-brand-500/10">
+                        class="hidden grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-3 px-3 text-[10px] font-semibold uppercase tracking-wider text-muted sm:grid">
+                        <span>Moneda</span>
+                        <span class="text-right">Hoy</span>
+                        <span class="text-right">Ayer</span>
+                        <span class="text-right">Δ</span>
                     </div>
 
-                    <div class="relative flex items-start justify-between gap-3">
-                        <div
-                            class="flex size-11 items-center justify-center rounded-xl bg-brand-50 text-brand-700 transition group-hover:bg-brand-500 group-hover:text-ink">
-                            <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                    d="{{ $module['icon'] }}" />
-                            </svg>
-                        </div>
+                    @forelse ($currencies as $currency)
+                        @php
+                            $todayValue = (float) ($todayByCurrency[$currency] ?? 0);
+                            $yesterdayValue = (float) ($yesterdayByCurrency[$currency] ?? 0);
+                            $delta =
+                                $yesterdayValue > 0 ? (($todayValue - $yesterdayValue) / $yesterdayValue) * 100 : null;
+                            $positive = $delta === null || $delta >= 0;
+                        @endphp
 
-                        <span
-                            class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold {{ $isAvailable ? 'bg-brand-50 text-brand-700' : 'bg-black/[0.04] text-muted' }}">
-                            <span
-                                class="size-1.5 rounded-full {{ $isAvailable ? 'bg-brand-500' : 'bg-black/30' }}"></span>
-                            {{ $isAvailable ? 'Disponible' : 'Próximamente' }}
-                        </span>
-                    </div>
+                        <div wire:key="cmp-{{ $currency }}"
+                            class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-xl border border-line bg-surface/60 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
+                            <p class="min-w-0 truncate text-xs font-semibold text-ink sm:text-sm">
+                                {{ $currency }}
+                            </p>
 
-                    <div class="relative mt-auto pt-6">
-                        <div class="flex items-center justify-between gap-3">
-                            <h3 class="text-sm font-semibold text-ink transition group-hover:text-brand-700">
-                                {{ $module['title'] }}
-                            </h3>
-
-                            @if ($isAvailable)
+                            <p
+                                class="min-w-0 text-right text-sm font-semibold tabular-nums text-ink [overflow-wrap:anywhere]">
                                 <span
-                                    class="flex size-8 shrink-0 items-center justify-center rounded-full text-muted transition group-hover:translate-x-0.5 group-hover:bg-brand-50 group-hover:text-brand-700">
-                                    <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                        aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                            d="M5 12h14m-6-6 6 6-6 6" />
-                                    </svg>
+                                    class="mr-1 text-[10px] font-medium uppercase text-muted sm:hidden">Hoy</span>{{ $money($todayValue) }}
+                            </p>
+
+                            <p
+                                class="min-w-0 text-left text-sm tabular-nums text-muted [overflow-wrap:anywhere] sm:text-right">
+                                <span
+                                    class="mr-1 text-[10px] font-medium uppercase text-muted sm:hidden">Ayer</span>{{ $money($yesterdayValue) }}
+                            </p>
+
+                            <div class="justify-self-end">
+                                @if ($yesterdayValue > 0)
+                                    <span
+                                        class="inline-grid place-items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ring-1 ring-inset {{ $positive ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : 'bg-rose-50 text-rose-700 ring-rose-200' }}">
+                                        {{ ($positive ? '+' : '') . number_format($delta, 1, ',', '.') . '%' }}
+                                    </span>
+                                @elseif ($todayValue > 0)
+                                    <span
+                                        class="inline-grid place-items-center rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-semibold text-brand-700 ring-1 ring-inset ring-brand-200">
+                                        Nuevo
+                                    </span>
+                                @else
+                                    <span class="text-xs text-muted">—</span>
+                                @endif
+                            </div>
+                        </div>
+                    @empty
+                        <div
+                            class="rounded-xl border border-dashed border-line px-3 py-6 text-center text-sm text-muted">
+                            Sin datos para comparar todavía.
+                        </div>
+                    @endforelse
+                </div>
+
+                {{-- Recibos generados --}}
+                <div
+                    class="grid min-w-0 content-start gap-3 rounded-2xl bg-brand-50 p-4 ring-1 ring-inset ring-brand-200">
+                    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                        <p class="text-[11px] font-semibold uppercase tracking-wider text-brand-800">
+                            Recibos generados
+                        </p>
+
+                        <svg class="size-4 text-brand-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                            aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                d="M6 2h12v18l-3-2-3 2-3-2-3 2V2Zm3 6h6m-6 4h6" />
+                        </svg>
+                    </div>
+
+                    <p class="text-3xl font-semibold tracking-tight tabular-nums text-ink sm:text-4xl">
+                        {{ $num($receiptsToday) }}
+                    </p>
+
+                    <p class="text-xs text-muted">
+                        Comprobantes emitidos hoy.
+
+                        @if ($receiptsYesterday > 0)
+                            @if ($receiptsDiff === 0)
+                                <span class="text-muted">Sin cambio vs. ayer.</span>
+                            @else
+                                <span class="{{ $receiptsDiff > 0 ? 'text-emerald-700' : 'text-rose-700' }}">
+                                    {{ $receiptsDiff > 0 ? '+' : '-' }}{{ $num(abs($receiptsDiff)) }} vs. ayer.
                                 </span>
                             @endif
-                        </div>
+                        @endif
+                    </p>
 
-                        <p class="mt-1 text-sm leading-6 text-muted">
-                            {{ $module['description'] }}
-                        </p>
+                    <div class="h-1 overflow-hidden rounded-full bg-brand-200" role="img"
+                        aria-label="Recibos de hoy frente a ayer">
+                        <div class="h-full rounded-full bg-brand-500" style="width: {{ $receiptsPct }}%"></div>
                     </div>
-                    </{{ $tag }}>
-            @endforeach
-        </div>
+
+                    <p class="text-[11px] tabular-nums text-muted">
+                        Ayer: {{ $num($receiptsYesterday) }}
+                    </p>
+                </div>
+            </div>
+        </article>
+
+
+        @if ($isSuperior)
+            <div class="grid gap-3 sm:grid-cols-2">
+                <article class="card grid grid-cols-[auto_minmax(0,1fr)] items-start gap-4 p-4 sm:p-5">
+                    <span
+                        class="flex size-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200">
+                        <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                            aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                        </svg>
+                    </span>
+
+                    <div class="min-w-0">
+                        <p class="stat-label">Cobros en revisión (todos)</p>
+
+                        <div class="mt-2 grid gap-1">
+                            @forelse ($pendingSummary as $row)
+                                <p wire:key="pending-{{ $row->currency }}"
+                                    class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-1.5 text-lg font-semibold tabular-nums text-amber-700">
+                                    <span class="text-xs font-medium text-muted">{{ $row->currency }}</span>
+                                    <span class="[overflow-wrap:anywhere]">
+                                        {{ $money($row->total) }}
+                                        <span
+                                            class="text-sm font-normal text-muted">({{ (int) $row->pending_count }})</span>
+                                    </span>
+                                </p>
+                            @empty
+                                <p class="text-lg font-semibold text-muted">—</p>
+                            @endforelse
+                        </div>
+                    </div>
+                </article>
+
+                <article class="card grid grid-cols-[auto_minmax(0,1fr)] items-start gap-4 p-4 sm:p-5">
+                    <span
+                        class="flex size-10 items-center justify-center rounded-xl bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200">
+                        <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                            aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                d="M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5V11Z" />
+                        </svg>
+                    </span>
+
+                    <div class="min-w-0">
+                        <p class="stat-label">Arqueos pendientes de aprobación</p>
+                        <p class="mt-2 text-2xl font-semibold tabular-nums text-ink">
+                            {{ $num($cashSummary['counts'][\App\Enums\CashSessionStatus::Submitted->value] ?? 0) }}
+                        </p>
+                        <p class="mt-1 text-xs text-muted">Sesiones enviadas por los vendedores.</p>
+                    </div>
+                </article>
+            </div>
+        @endif
+
+
+        @if ($isSuperior && $ranking->isNotEmpty())
+            <article class="card grid gap-4 p-4 sm:gap-5 sm:p-6">
+                <div class="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4">
+                    <h3 class="text-sm font-semibold text-ink">Ranking de vendedores</h3>
+                    <span class="text-xs text-muted">Recaudación aceptada hoy · Top {{ $ranking->count() }}</span>
+                </div>
+
+                <ol class="grid gap-4 sm:gap-5">
+                    @foreach ($ranking as $index => $row)
+                        @php
+                            $sellerName = $row->seller?->name ?? '—';
+                            $barWidth = $rankingMax > 0 ? (int) round(($row->total_amount * 100) / $rankingMax) : 0;
+                        @endphp
+
+                        <li wire:key="rank-{{ $row->seller_user_id }}"
+                            class="grid grid-cols-[1.25rem_2.25rem_minmax(0,1fr)] items-center gap-x-3 sm:gap-x-4">
+                            <span
+                                class="text-xs font-semibold tabular-nums {{ $index === 0 ? 'text-brand-700' : 'text-muted' }}">
+                                {{ sprintf('%02d', $index + 1) }}
+                            </span>
+
+                            <span
+                                class="flex size-9 items-center justify-center rounded-full text-[11px] font-bold ring-1 {{ $index === 0 ? 'bg-brand-500 text-white ring-brand-300' : 'bg-brand-50 text-brand-700 ring-brand-200' }}">
+                                {{ $initials($sellerName) }}
+                            </span>
+
+                            <div class="grid min-w-0 gap-1.5">
+                                <div class="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
+                                    <p class="truncate text-sm font-semibold text-ink">{{ $sellerName }}</p>
+                                    <p class="text-sm font-semibold tabular-nums text-emerald-700">
+                                        {{ $money($row->total_amount) }}
+                                    </p>
+                                </div>
+
+                                <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+                                    <div class="h-1 overflow-hidden rounded-full bg-black/[0.06]">
+                                        <div class="h-full rounded-full bg-gradient-to-r from-brand-300 to-brand-500"
+                                            style="width: {{ $barWidth }}%"></div>
+                                    </div>
+                                    <p class="text-[11px] tabular-nums text-muted">
+                                        {{ (int) $row->collections_count }} cobros
+                                    </p>
+                                </div>
+                            </div>
+                        </li>
+                    @endforeach
+                </ol>
+            </article>
+        @endif
     </section>
 </div>

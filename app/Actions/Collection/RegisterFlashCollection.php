@@ -47,8 +47,8 @@ final class RegisterFlashCollection
         $validated = Validator::make($data, [
             'amount' => ['required', 'numeric', 'gt:0'],
             'flash_invoice_number' => ['required', 'string', 'max:1000'],
-            'flash_cardcode' => ['required', 'string', 'max:32'],
-            'flash_customer_name' => ['required', 'string', 'max:255'],
+            'flash_cardcode' => ['required', 'string', 'max:1000'],
+            'flash_customer_name' => ['required', 'string', 'max:1000'],
             'payment_method' => ['required', Rule::enum(PaymentMethod::class)],
             'collected_on' => ['required', 'date'],
             'notes' => ['nullable', 'string', 'max:1000'],
@@ -68,13 +68,15 @@ final class RegisterFlashCollection
 
         $voucherCode = trim((string) ($validated['voucher_code'] ?? ''));
 
-        $cardcode = CardcodeNormalizer::normalize((string) $validated['flash_cardcode']);
+        $cardcodes = CardcodeNormalizer::normalizeList((string) $validated['flash_cardcode']);
 
-        if ($cardcode === '') {
+        if ($cardcodes === []) {
             throw ValidationException::withMessages([
                 'flash_cardcode' => 'El código del cliente no contiene caracteres válidos.',
             ]);
         }
+
+        $cardcode = CardcodeNormalizer::join($cardcodes);
 
         if ($paymentMethod !== PaymentMethod::Cash
             && $paymentMethod !== PaymentMethod::Qr
