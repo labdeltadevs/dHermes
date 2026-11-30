@@ -111,7 +111,7 @@ it('renders the cash session detail', function () {
 
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->assertOk()
         ->assertSee('Vendedor Propio')
         ->assertSee('ARQUEO-PROPIO')
@@ -129,7 +129,7 @@ it('adds an item and submits the cash session', function () {
 
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->set('itemPaymentMethod', PaymentMethod::Cash->value)
         ->set('itemAmount', '120')
         ->set('itemCollectionEventId', $event->id)
@@ -165,7 +165,7 @@ it('approves and rejects submitted cash sessions as a supervisor', function () {
 
     $this->actingAs($scenario['supervisor']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $submitted])
+    Livewire::test('pages::cash-session', ['cashSession' => $submitted->id])
         ->call('approve')
         ->assertHasNoErrors();
 
@@ -176,7 +176,7 @@ it('approves and rejects submitted cash sessions as a supervisor', function () {
         'seller_user_id' => $scenario['seller']->id,
     ]);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $second])
+    Livewire::test('pages::cash-session', ['cashSession' => $second->id])
         ->set('rejectReason', 'Recalcular montos')
         ->call('reject')
         ->assertHasNoErrors();
@@ -194,7 +194,7 @@ it('requires a reason to reject a cash session', function () {
 
     $this->actingAs($scenario['supervisor']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $submitted])
+    Livewire::test('pages::cash-session', ['cashSession' => $submitted->id])
         ->call('reject')
         ->assertHasErrors('rejectReason');
 
@@ -216,7 +216,7 @@ it('reopens a rejected cash session from the detail page', function () {
 
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $rejected])
+    Livewire::test('pages::cash-session', ['cashSession' => $rejected->id])
         ->call('reopen')
         ->assertHasNoErrors();
 
@@ -234,7 +234,7 @@ it('does not show the add item form to a supervisor on an open session', functio
 
     $this->actingAs($scenario['supervisor']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->assertOk()
         ->assertDontSee('Agregar cobro');
 });
@@ -254,7 +254,7 @@ it('shows the collection event only once when it is already used', function () {
 
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->set('itemPaymentMethod', PaymentMethod::Cash->value)
         ->set('itemAmount', '50')
         ->set('itemCollectionEventId', $event->id)
@@ -273,13 +273,25 @@ it('renders the cash session routes with uuid binding', function () {
         ->assertSee('ARQUEO-PROPIO');
 });
 
+it('resolves the cash session detail after the tenant middleware runs', function () {
+    $scenario = cashSessionPageScenario();
+
+    $this->actingAs($scenario['seller']);
+
+    app(CurrentTenant::class)->clear();
+
+    $this->get(route('cash-sessions.show', $scenario['own']))
+        ->assertOk()
+        ->assertSee('ARQUEO-PROPIO');
+});
+
 it('issues a receipt for an approved cash session', function () {
     $scenario = cashSessionPageScenario();
     $scenario['own']->update(['status' => CashSessionStatus::Approved]);
 
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->call('issueComprobante')
         ->assertHasNoErrors();
 
@@ -288,7 +300,7 @@ it('issues a receipt for an approved cash session', function () {
     expect($code)->not->toBeNull()
         ->and($code->tenant_id)->toBe($scenario['tenant']->id);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->call('issueComprobante')
         ->assertRedirect(route('verification.print', $code->code));
 });
@@ -298,7 +310,7 @@ it('does not issue a receipt for an open cash session', function () {
 
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']])
+    Livewire::test('pages::cash-session', ['cashSession' => $scenario['own']->id])
         ->call('issueComprobante')
         ->assertForbidden();
 

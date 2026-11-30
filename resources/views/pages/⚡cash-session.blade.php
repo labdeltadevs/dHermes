@@ -15,9 +15,14 @@ use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
-new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
-{
-    public CashSession $cashSession;
+new #[Layout('layouts.app')] #[Title('Arqueo')]
+class extends Component {
+    /**
+     * Identificador (UUID) de la sesión de caja. Coincide con el parámetro de
+     * ruta {cashSession}. Se resuelve a modelo en mount() y render() una vez
+     * que ResolveTenant ya estableció el tenant.
+     */
+    public string $cashSession = '';
 
     public string $itemPaymentMethod = 'cash';
 
@@ -33,13 +38,25 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
 
     public string $rejectReason = '';
 
-    public function mount(CashSession $cashSession): void
+    public function mount(): void
     {
-        Gate::authorize('view', $cashSession);
+        $model = CashSession::query()->findOrFail($this->cashSession);
 
-        $this->cashSession = $cashSession;
-        $this->countedAmount = $cashSession->counted_amount !== null ? (string) $cashSession->counted_amount : '';
-        $this->notes = $cashSession->notes ?? '';
+        Gate::authorize('view', $model);
+
+        $this->countedAmount = $model->counted_amount !== null ? (string) $model->counted_amount : '';
+        $this->notes = $model->notes ?? '';
+    }
+
+    /**
+     * Resuelve el modelo de la sesión de caja a partir del identificador
+     * almacenado. Se llama después de que el tenant esté activo.
+     *
+     * @return CashSession
+     */
+    private function cashSessionModel(): CashSession
+    {
+        return CashSession::query()->findOrFail($this->cashSession);
     }
 
     public function addItem(): void
@@ -48,7 +65,9 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
 
         abort_if($user === null, 403);
 
-        app(AddCashSessionItem::class)->handle($user, $this->cashSession, [
+        $cashSessionModel = $this->cashSessionModel();
+
+        app(AddCashSessionItem::class)->handle($user, $cashSessionModel, [
             'collection_event_id' => $this->itemCollectionEventId !== '' ? $this->itemCollectionEventId : null,
             'payment_method' => $this->itemPaymentMethod,
             'amount' => $this->itemAmount,
@@ -56,7 +75,7 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
         ]);
 
         $this->reset('itemAmount', 'itemReference', 'itemCollectionEventId');
-        $this->cashSession = $this->cashSession->refresh();
+        $this->cashSession = $cashSessionModel->refresh()->id;
         session()->flash('status', 'Cobro agregado al arqueo.');
     }
 
@@ -66,12 +85,14 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
 
         abort_if($user === null, 403);
 
-        $session = app(SubmitCashSession::class)->handle($user, $this->cashSession, [
+        $cashSessionModel = $this->cashSessionModel();
+
+        $session = app(SubmitCashSession::class)->handle($user, $cashSessionModel, [
             'counted_amount' => $this->countedAmount,
             'notes' => $this->notes !== '' ? $this->notes : null,
         ]);
 
-        $this->cashSession = $session;
+        $this->cashSession = $session->id;
         $this->countedAmount = $session->counted_amount !== null ? (string) $session->counted_amount : '';
         $this->notes = $session->notes ?? '';
         session()->flash('status', 'Arqueo enviado para aprobación.');
@@ -83,9 +104,11 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
 
         abort_if($user === null, 403);
 
-        $session = app(ReopenCashSession::class)->handle($user, $this->cashSession);
+        $cashSessionModel = $this->cashSessionModel();
 
-        $this->cashSession = $session;
+        $session = app(ReopenCashSession::class)->handle($user, $cashSessionModel);
+
+        $this->cashSession = $session->id;
         $this->countedAmount = '';
         session()->flash('status', 'Arqueo reabierto. Puedes agregar cobros nuevamente.');
     }
@@ -96,9 +119,11 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
 
         abort_if($user === null, 403);
 
-        $session = app(ApproveCashSession::class)->handle($user, $this->cashSession);
+        $cashSessionModel = $this->cashSessionModel();
 
-        $this->cashSession = $session;
+        $session = app(ApproveCashSession::class)->handle($user, $cashSessionModel);
+
+        $this->cashSession = $session->id;
         session()->flash('status', 'Arqueo aprobado.');
     }
 
@@ -114,9 +139,11 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
             'rejectReason.required' => 'Indica el motivo del rechazo.',
         ]);
 
-        $session = app(ApproveCashSession::class)->reject($user, $this->cashSession, $this->rejectReason);
+        $cashSessionModel = $this->cashSessionModel();
 
-        $this->cashSession = $session;
+        $session = app(ApproveCashSession::class)->reject($user, $cashSessionModel, $this->rejectReason);
+
+        $this->cashSession = $session->id;
         $this->rejectReason = '';
         $this->notes = $session->notes ?? '';
         session()->flash('status', 'Arqueo rechazado.');
@@ -127,9 +154,12 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
         $user = auth()->user();
 
         abort_unless($user instanceof User, 403);
-        abort_unless($this->cashSession->status === CashSessionStatus::Approved, 403);
 
-        $code = app(IssueVerificationCode::class)->handle($user, $this->cashSession);
+        $cashSessionModel = $this->cashSessionModel();
+
+        abort_unless($cashSessionModel->status === CashSessionStatus::Approved, 403);
+
+        $code = app(IssueVerificationCode::class)->handle($user, $cashSessionModel);
 
         $this->redirect(route('verification.print', $code->code));
     }
@@ -144,27 +174,29 @@ new #[Layout('layouts.app')] #[Title('Arqueo')] class extends Component
 
         abort_if($membership === null, 403);
 
-        $isOwner = $this->cashSession->seller_user_id === $user->id;
+        $cashSessionModel = $this->cashSessionModel();
+        $cashSessionModel->load(['seller:id,name', 'approver:id,name']);
+
+        $isOwner = $cashSessionModel->seller_user_id === $user->id;
         $canManage = $isOwner && $membership->role->sells();
         $canApprove = $membership->role->canApprove();
-        $isOpen = $this->cashSession->status === CashSessionStatus::Open;
-        $isSubmitted = $this->cashSession->status === CashSessionStatus::Submitted;
-        $isRejected = $this->cashSession->status === CashSessionStatus::Rejected;
-        $isApproved = $this->cashSession->status === CashSessionStatus::Approved;
+        $isOpen = $cashSessionModel->status === CashSessionStatus::Open;
+        $isSubmitted = $cashSessionModel->status === CashSessionStatus::Submitted;
+        $isRejected = $cashSessionModel->status === CashSessionStatus::Rejected;
+        $isApproved = $cashSessionModel->status === CashSessionStatus::Approved;
         $canPrint = $isApproved && ($isOwner || $canApprove);
 
-        $this->cashSession->load(['seller:id,name', 'approver:id,name']);
-
-        $items = $this->cashSession->items()
+        $items = $cashSessionModel->items()
             ->with('collectionEvent')
             ->orderBy('created_at')
             ->get();
 
         $availableCollections = $canManage && $isOpen
-            ? app(CashSessionQuery::class)->availableCollections($user, $this->cashSession)
+            ? app(CashSessionQuery::class)->availableCollections($user, $cashSessionModel)
             : collect();
 
         return $this->view()->with([
+            'cashSessionModel' => $cashSessionModel,
             'items' => $items,
             'availableCollections' => $availableCollections,
             'canManage' => $canManage,
@@ -205,13 +237,13 @@ $statusClasses = fn (CashSessionStatus $value): string => match ($value) {
                 ['label' => 'Arqueos', 'url' => route('cash-sessions.index')],
                 ['label' => 'Arqueo'],
             ]" />
-            <h1 class="page-title">Arqueo de {{ $cashSession->seller?->name ?? 'vendedor' }}</h1>
-            <p class="page-subtitle">Apertura {{ $cashSession->opened_at?->format('d/m/Y H:i') }} · Moneda {{ $cashSession->currency }}</p>
+            <h1 class="page-title">Arqueo de {{ $cashSessionModel->seller?->name ?? 'vendedor' }}</h1>
+            <p class="page-subtitle">Apertura {{ $cashSessionModel->opened_at?->format('d/m/Y H:i') }} · Moneda {{ $cashSessionModel->currency }}</p>
         </div>
 
         <div class="flex flex-col items-start gap-2 sm:items-end">
-            <span class="badge {{ $statusClasses($cashSession->status) }}">
-                {{ $statusLabels[$cashSession->status->value] }}
+            <span class="badge {{ $statusClasses($cashSessionModel->status) }}">
+                {{ $statusLabels[$cashSessionModel->status->value] }}
             </span>
 
             @if ($canPrint)
@@ -226,32 +258,32 @@ $statusClasses = fn (CashSessionStatus $value): string => match ($value) {
     <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <article class="stat">
             <p class="stat-label">Esperado</p>
-            <p class="stat-value">{{ $money($cashSession->expected_amount) }}</p>
+            <p class="stat-value">{{ $money($cashSessionModel->expected_amount) }}</p>
         </article>
 
         <article class="stat">
             <p class="stat-label">Contado</p>
-            <p class="stat-value">{{ $cashSession->counted_amount === null ? '—' : $money($cashSession->counted_amount) }}</p>
+            <p class="stat-value">{{ $cashSessionModel->counted_amount === null ? '—' : $money($cashSessionModel->counted_amount) }}</p>
         </article>
 
         <article class="stat">
             <p class="stat-label">Diferencia</p>
-            <p class="stat-value {{ (float) $cashSession->difference < 0 ? 'text-rose-700' : 'text-ink' }}">
-                {{ $cashSession->difference === null ? '—' : $money($cashSession->difference) }}
+            <p class="stat-value {{ (float) $cashSessionModel->difference < 0 ? 'text-rose-700' : 'text-ink' }}">
+                {{ $cashSessionModel->difference === null ? '—' : $money($cashSessionModel->difference) }}
             </p>
         </article>
 
         <article class="stat">
             <p class="stat-label">Cierre</p>
-            <p class="mt-2 text-sm font-semibold text-ink">{{ $cashSession->closed_at?->format('d/m/Y H:i') ?? 'Sin cerrar' }}</p>
-            <p class="mt-1 text-xs text-muted">Aprobador: {{ $cashSession->approver?->name ?? '—' }}</p>
+            <p class="mt-2 text-sm font-semibold text-ink">{{ $cashSessionModel->closed_at?->format('d/m/Y H:i') ?? 'Sin cerrar' }}</p>
+            <p class="mt-1 text-xs text-muted">Aprobador: {{ $cashSessionModel->approver?->name ?? '—' }}</p>
         </article>
     </section>
 
-    @if ($cashSession->notes)
+    @if ($cashSessionModel->notes)
         <section class="card p-5">
             <h2 class="text-base font-semibold text-ink">Notas</h2>
-            <p class="mt-2 whitespace-pre-line text-sm text-muted">{{ $cashSession->notes }}</p>
+            <p class="mt-2 whitespace-pre-line text-sm text-muted">{{ $cashSessionModel->notes }}</p>
         </section>
     @endif
 
