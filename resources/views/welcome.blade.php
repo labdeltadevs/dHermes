@@ -940,45 +940,6 @@
 
         <main>
             <section class="hero" aria-labelledby="hero-title">
-                <div class="hero__copy">
-                    <div class="eyebrow">
-                        <span class="eyebrow__index">DH / 01</span>
-                        <span class="eyebrow__rule" aria-hidden="true"></span>
-                        <span>Operación diaria de cobranza</span>
-                    </div>
-
-                    <h1 class="hero__title" id="hero-title">
-                        El cobro no termina
-                        <em>cuando entra el dinero.</em>
-                    </h1>
-
-                    <p class="hero__intro">
-                        dHermes conecta la cartera de <strong>SAP Business One</strong>,
-                        el registro de pagos y los arqueos. Cada operación conserva su contexto,
-                        su respaldo y su comprobante verificable.
-                    </p>
-
-                    <div class="hero__actions">
-                        <a class="button-primary" href="{{ auth()->check() ? route('dashboard') : route('login') }}">
-                            {{ auth()->check() ? 'Continuar al panel' : 'Acceder a dHermes' }}
-                            <span class="link-arrow" aria-hidden="true">→</span>
-                        </a>
-                        <a class="text-link" href="#flujo">
-                            Ver el flujo de trabajo <span aria-hidden="true">↓</span>
-                        </a>
-                    </div>
-
-                    <p class="install-help" data-pwa-ios-instructions hidden>
-                        En Safari, toca Compartir y luego “Añadir a pantalla de inicio”.
-                    </p>
-
-                    <div class="hero__footnote" aria-label="Funciones principales">
-                        <span>Cartera SAP</span>
-                        <span>Cobros respaldados</span>
-                        <span>Impresión 80mm con QR</span>
-                    </div>
-                </div>
-
                 <figure class="product-preview" id="producto">
                     <figcaption class="preview-caption">
                         <span>Comprobante imprimible · 80mm</span>
@@ -1069,6 +1030,44 @@
                         </div>
                     </div>
                 </figure>
+                <div class="hero__copy">
+                    <div class="eyebrow">
+                        <span class="eyebrow__index">DH / 01</span>
+                        <span class="eyebrow__rule" aria-hidden="true"></span>
+                        <span>Operación diaria de cobranza</span>
+                    </div>
+
+                    <h1 class="hero__title" id="hero-title">
+                        El cobro no termina
+                        <em>cuando entra el dinero.</em>
+                    </h1>
+
+                    <p class="hero__intro">
+                        dHermes conecta la cartera de <strong>SAP Business One</strong>,
+                        el registro de pagos y los arqueos. Cada operación conserva su contexto,
+                        su respaldo y su comprobante verificable.
+                    </p>
+
+                    <div class="hero__actions">
+                        <a class="button-primary" href="{{ auth()->check() ? route('dashboard') : route('login') }}">
+                            {{ auth()->check() ? 'Continuar al panel' : 'Acceder a dHermes' }}
+                            <span class="link-arrow" aria-hidden="true">→</span>
+                        </a>
+                        <a class="text-link" href="#flujo">
+                            Ver el flujo de trabajo <span aria-hidden="true">↓</span>
+                        </a>
+                    </div>
+
+                    <p class="install-help" data-pwa-ios-instructions hidden>
+                        En Safari, toca Compartir y luego “Añadir a pantalla de inicio”.
+                    </p>
+
+                    <div class="hero__footnote" aria-label="Funciones principales">
+                        <span>Cartera SAP</span>
+                        <span>Cobros respaldados</span>
+                        <span>Impresión 80mm con QR</span>
+                    </div>
+                </div>
             </section>
 
             <section class="workflow" id="flujo" aria-labelledby="workflow-title">
@@ -1157,4 +1156,3 @@
 </body>
 
 </html>
-
