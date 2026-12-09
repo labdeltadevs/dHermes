@@ -5,6 +5,7 @@ namespace App\Actions\Collection;
 use App\Enums\CollectionStatus;
 use App\Models\CollectionEvent;
 use App\Models\User;
+use App\Notifications\CollectionRejected;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -31,7 +32,7 @@ final class RejectCollection
             ]);
         }
 
-        return DB::transaction(function () use ($actor, $collectionEvent, $validated): CollectionEvent {
+        $rejected = DB::transaction(function () use ($actor, $collectionEvent, $validated): CollectionEvent {
             $collectionEvent->update([
                 'status' => CollectionStatus::Rejected,
                 'rejection_reason' => $validated['reason'],
@@ -51,5 +52,17 @@ final class RejectCollection
 
             return $collectionEvent->refresh();
         });
+
+        $seller = $rejected->seller;
+
+        if ($seller instanceof User && $seller->id !== $actor->id) {
+            $seller->notify(new CollectionRejected(
+                $rejected,
+                $rejected->tenant?->name,
+                $actor->name,
+            ));
+        }
+
+        return $rejected;
     }
 }

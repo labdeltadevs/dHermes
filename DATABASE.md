@@ -43,6 +43,8 @@ Esta versión no envía cobros al ERP. El administrador revisa cada cobro inform
 | `cash_session_items` | Operación dHermes | Aplicación |
 | `verification_codes` | Operación dHermes | Aplicación |
 | `audit_events` | Operación dHermes | Aplicación |
+| `exports` | Operación dHermes | Aplicación (cola) |
+| `notifications` | Operación dHermes | Aplicación (campanita) |
 | `roles` | Spatie | Aplicación (via TenantObserver) |
 | `permissions` | Spatie | Aplicación (via TenantObserver) |
 | `model_has_roles` | Spatie | Aplicación |
@@ -302,6 +304,42 @@ Dado que el proyecto usa **teams**, los roles y permisos por empresa llevan `ten
 ### 4.15 `sessions` / `cache` / `jobs` / `cache_locks` / `job_batches` / `failed_jobs`
 
 Columnas estándar de Laravel 13. No detalladas: son gestión interna del framework.
+
+### 4.16 `exports`
+
+Archivos generados en segundo plano por la cola `exports`. El job restaura el `tenant_id` del pedido (sin sesión HTTP), vuelve a autorizar al usuario y guarda el binario en el disco privado `exports` (`storage/app/private/exports`), nunca en URL pública. La descarga recalcula el SHA-256 y lo compara con `checksum` antes de entregar; si no coincide, marca el registro como fallido y audita `export.tampered`.
+
+| Columna | Tipo | Nulo | Default | Nota |
+|---|---|---|---|---|
+| `id` | `UUID` | No | `gen_random_uuid()` | PK |
+| `tenant_id` | `UUID` | No | — | FK `tenants`; unique `(tenant_id, id)` |
+| `user_id` | `UUID` | No | — | FK `users`; quien pidió y único autorizado a descargar |
+| `type` | `VARCHAR` | No | — | `collection_report_pdf` / `collection_report_xlsx` |
+| `status` | `VARCHAR` | No | `queued` | `queued` / `processing` / `done` / `failed` |
+| `filters` | `JSONB` | No | — | Filtros del reporte con que se pidió |
+| `disk` / `path` | `VARCHAR` | Sí | — | Ubicación privada del archivo |
+| `file_name` | `VARCHAR` | Sí | — | Nombre de descarga (el XLSX lleva huella corta) |
+| `checksum` | `CHAR(64)` | Sí | — | SHA-256 hex del archivo completo |
+| `size_bytes` | `BIGINT` | Sí | — | Tamaño del archivo |
+| `error` | `TEXT` | Sí | — | Motivo del fallo, visible para el dueño |
+| `finished_at` | `TIMESTAMPTZ` | Sí | — | Fin (éxito o fallo) |
+| `expires_at` | `TIMESTAMPTZ` | Sí | — | Vencimiento de descarga; `exports:prune` elimina archivo y fila |
+
+Límite operativo: máximo 3 pedidos activos por usuario (`EXPORTS_MAX_PENDING`); un pedido idéntico en curso se reutiliza.
+
+### 4.17 `notifications`
+
+Avisos internos de la campanita (canal `database`, sin correo). Cada notificación se envía al usuario destinatario y guarda en `data` el título, mensaje, enlace de destino, empresa de origen y severidad (`success` / `warning` / `danger`).
+
+| Columna | Tipo | Nulo | Nota |
+|---|---|---|---|
+| `id` | `UUID` | No | PK |
+| `type` | `VARCHAR` | No | Clase `App\Notifications\...` |
+| `notifiable_type` / `notifiable_id` | `VARCHAR` / `UUID` | No | Morph a `users` |
+| `data` | `TEXT` (JSON) | No | Payload legible para la UI |
+| `read_at` | `TIMESTAMPTZ` | Sí | `NULL` = sin leer; índice compuesto para el contador |
+
+`notifications:purge` elimina los avisos leídos con más de 90 días. El contador de la campanita se refresca por polling cada 30 s.
 
 ## 5. Contrato del complemento externo
 

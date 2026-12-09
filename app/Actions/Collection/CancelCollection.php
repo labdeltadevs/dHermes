@@ -5,6 +5,7 @@ namespace App\Actions\Collection;
 use App\Enums\CollectionStatus;
 use App\Models\CollectionEvent;
 use App\Models\User;
+use App\Notifications\CollectionCancelled;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -34,7 +35,7 @@ final class CancelCollection
             ]);
         }
 
-        return DB::transaction(function () use ($actor, $collectionEvent, $validated): CollectionEvent {
+        $cancelled = DB::transaction(function () use ($actor, $collectionEvent, $validated): CollectionEvent {
             $collectionEvent->update(['status' => CollectionStatus::Cancelled]);
 
             app(AuditLogger::class)->record(
@@ -52,5 +53,18 @@ final class CancelCollection
 
             return $collectionEvent->refresh();
         });
+
+        $seller = $cancelled->seller;
+
+        if ($seller instanceof User && $seller->id !== $actor->id) {
+            $seller->notify(new CollectionCancelled(
+                $cancelled,
+                $cancelled->tenant?->name,
+                $actor->name,
+                (string) $validated['reason'],
+            ));
+        }
+
+        return $cancelled;
     }
 }

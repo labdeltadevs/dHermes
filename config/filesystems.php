@@ -47,6 +47,14 @@ return [
             'report' => false,
         ],
 
+        // Archivos de exportación: privados, se entregan solo por controlador.
+        'exports' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/exports'),
+            'throw' => true,
+            'report' => false,
+        ],
+
         's3' => [
             'driver' => 's3',
             'key' => env('AWS_ACCESS_KEY_ID'),

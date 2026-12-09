@@ -5,6 +5,7 @@ namespace App\Actions\Cash;
 use App\Enums\CashSessionStatus;
 use App\Models\CashSession;
 use App\Models\User;
+use App\Notifications\CashSessionRejected;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -60,7 +61,7 @@ final class ApproveCashSession
             ]);
         }
 
-        return DB::transaction(function () use ($supervisor, $cashSession, $reason): CashSession {
+        $rejected = DB::transaction(function () use ($supervisor, $cashSession, $reason): CashSession {
             $cashSession->update([
                 'status' => CashSessionStatus::Rejected,
                 'notes' => $reason,
@@ -77,5 +78,18 @@ final class ApproveCashSession
 
             return $cashSession->refresh();
         });
+
+        $seller = $rejected->seller;
+
+        if ($seller instanceof User && $seller->id !== $supervisor->id) {
+            $seller->notify(new CashSessionRejected(
+                $rejected,
+                $rejected->tenant?->name,
+                $supervisor->name,
+                $reason,
+            ));
+        }
+
+        return $rejected;
     }
 }

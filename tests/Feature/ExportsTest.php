@@ -1,0 +1,331 @@
+<?php
+
+use App\Actions\Export\RequestExport;
+use App\Enums\CollectionStatus;
+use App\Enums\ExportStatus;
+use App\Enums\ExportType;
+use App\Enums\PaymentMethod;
+use App\Enums\TenantRole;
+use App\Jobs\GenerateExport;
+use App\Models\CollectionEvent;
+use App\Models\Customer;
+use App\Models\Export;
+use App\Models\Invoice;
+use App\Models\SalesRep;
+use App\Notifications\ExportFailed;
+use App\Notifications\ExportReady;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+
+function exportFlowScenario(): array
+{
+    $tenant = tenantContext(['code' => 'EXP']);
+    $rep = SalesRep::factory()->create(['tenant_id' => $tenant->id]);
+    $seller = memberFor($tenant, TenantRole::Seller, salesRep: $rep, city: 'Santa Cruz');
+    $supervisor = memberFor($tenant, TenantRole::Supervisor);
+    $otherSeller = memberFor($tenant, TenantRole::Collector, city: 'La Paz');
+
+    $customer = Customer::factory()->create([
+        'tenant_id' => $tenant->id,
+        'sales_rep_id' => $rep->id,
+        'name' => 'Cliente Export',
+        'cardcode' => 'C-EXP-01',
+    ]);
+
+    $invoice = Invoice::factory()->create([
+        'tenant_id' => $tenant->id,
+        'customer_id' => $customer->id,
+        'sales_rep_id' => $rep->id,
+        'number' => 'FAC-EXP-1',
+        'currency' => 'BOB',
+        'total' => 1000,
+        'balance' => 1000,
+    ]);
+
+    CollectionEvent::factory()->accepted()->create([
+        'tenant_id' => $tenant->id,
+        'invoice_id' => $invoice->id,
+        'seller_user_id' => $seller->id,
+        'amount' => 100,
+        'currency' => 'BOB',
+        'payment_method' => PaymentMethod::Cash,
+        'collected_on' => now()->toDateString(),
+        'number' => 1,
+        'number_code' => 'EXP-000000001',
+    ]);
+
+    return compact('tenant', 'rep', 'seller', 'supervisor', 'otherSeller');
+}
+
+/**
+ * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
+ */
+function exportFlowFilters(array $overrides = []): array
+{
+    return array_merge([
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+        'status' => CollectionStatus::Accepted->value,
+        'payment_method' => [],
+        'seller_user_id' => [],
+        'city' => [],
+        'currency' => [],
+    ], $overrides);
+}
+
+it('queues the export without generating anything inline', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->call('requestExport', ExportType::CollectionReportXlsx->value)
+        ->assertHasNoErrors()
+        ->assertSee('Exportación en cola');
+
+    Queue::assertPushed(GenerateExport::class);
+
+    $this->assertDatabaseHas('exports', [
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx->value,
+        'status' => ExportStatus::Queued->value,
+    ]);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.requested',
+        'entity' => Export::class,
+    ]);
+
+    expect(Storage::disk('exports')->allFiles())->toBe([]);
+});
+
+it('generates the file in the job, stores its checksum and notifies the owner', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $export = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportXlsx,
+        exportFlowFilters(),
+    )->refresh();
+
+    expect($export->status)->toBe(ExportStatus::Done)
+        ->and($export->checksum)->toBe(hash('sha256', Storage::disk('exports')->get((string) $export->path)))
+        ->and($export->file_name)->toMatch('/^cobranzas_\d{4}-\d{2}-\d{2}_a_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}\.xlsx$/')
+        ->and($export->expires_at?->greaterThan(now()))->toBeTrue();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.generated',
+        'entity_id' => $export->id,
+    ]);
+
+    $notification = $scenario['supervisor']->fresh()->notifications()->firstOrFail();
+
+    expect($notification->type)->toBe(ExportReady::class)
+        ->and($notification->data['title'])->toBe('Exportación lista')
+        ->and($notification->data['url'])->toBe('/exportaciones/'.$export->id.'/descargar');
+});
+
+it('reuses an identical pending export instead of dispatching another', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $first = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportPdf,
+        exportFlowFilters(),
+    );
+
+    $second = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportPdf,
+        exportFlowFilters(),
+    );
+
+    expect($second->id)->toBe($first->id)
+        ->and(Export::query()->count())->toBe(1);
+
+    Queue::assertPushed(GenerateExport::class, 1);
+});
+
+it('rejects a fourth pending export for the same user', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    foreach (range(1, 3) as $days) {
+        app(RequestExport::class)->handle(
+            $scenario['supervisor'],
+            ExportType::CollectionReportPdf,
+            exportFlowFilters(['from' => now()->subDays($days)->toDateString()]),
+        );
+    }
+
+    expect(fn () => app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportPdf,
+        exportFlowFilters(['from' => now()->subDays(9)->toDateString()]),
+    ))->toThrow(ValidationException::class);
+});
+
+it('fails the job without generating a file when the owner lost access', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportXlsx,
+        exportFlowFilters(),
+    );
+
+    $scenario['supervisor']->forceFill(['active' => false])->saveQuietly();
+
+    (new GenerateExport($export->id))->handle();
+
+    expect($export->fresh()->status)->toBe(ExportStatus::Failed)
+        ->and($export->fresh()->error)->toContain('Ya no tienes acceso')
+        ->and(Storage::disk('exports')->allFiles())->toBe([])
+        ->and($scenario['supervisor']->fresh()->notifications()->where('type', ExportFailed::class)->exists())->toBeTrue();
+});
+
+it('downloads the export for its owner with the checksum header', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $export = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportXlsx,
+        exportFlowFilters(),
+    )->refresh();
+
+    $response = $this->actingAs($scenario['supervisor'])
+        ->get(route('exports.download', $export->id));
+
+    $response->assertOk();
+    $response->assertHeader('X-Export-Checksum', $export->checksum);
+    $response->assertHeader('Content-Type', ExportType::CollectionReportXlsx->contentType());
+    expect($response->headers->get('content-disposition'))->toContain($export->file_name);
+});
+
+it('forbids another user from downloading the export', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $export = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportXlsx,
+        exportFlowFilters(),
+    );
+
+    $this->actingAs($scenario['otherSeller'])
+        ->get(route('exports.download', $export->id))
+        ->assertForbidden();
+});
+
+it('returns conflict while queued and gone once expired', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportPdf,
+        exportFlowFilters(),
+    );
+
+    $this->actingAs($scenario['supervisor'])
+        ->get(route('exports.download', $export->id))
+        ->assertStatus(409);
+
+    $export->forceFill([
+        'status' => ExportStatus::Done,
+        'expires_at' => now()->subDay(),
+    ])->saveQuietly();
+
+    $this->actingAs($scenario['supervisor'])
+        ->get(route('exports.download', $export->id))
+        ->assertStatus(410);
+});
+
+it('rejects a tampered file and marks the export as failed', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $export = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportXlsx,
+        exportFlowFilters(),
+    )->refresh();
+
+    Storage::disk('exports')->put((string) $export->path, 'contenido alterado');
+
+    $this->actingAs($scenario['supervisor'])
+        ->get(route('exports.download', $export->id))
+        ->assertStatus(410);
+
+    expect($export->fresh()->status)->toBe(ExportStatus::Failed);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.tampered',
+        'entity_id' => $export->id,
+    ]);
+});
+
+it('prunes expired exports and their files but keeps fresh ones', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $fresh = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportPdf,
+        exportFlowFilters(),
+    )->refresh();
+
+    $stale = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx,
+        'expires_at' => now()->subDays(8),
+    ]);
+
+    Storage::disk('exports')->put((string) $stale->path, 'viejo');
+
+    $this->artisan('exports:prune')->assertExitCode(0);
+
+    expect(Export::query()->find($stale->id))->toBeNull()
+        ->and(Storage::disk('exports')->exists((string) $stale->path))->toBeFalse()
+        ->and(Export::query()->find($fresh->id))->not->toBeNull()
+        ->and(Storage::disk('exports')->exists((string) $fresh->path))->toBeTrue();
+});
+
+it('schedules the exports worker to poll every second within a bounded window', function () {
+    Artisan::call('schedule:list');
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('queue:work')
+        ->toContain('--queue="exports"')
+        ->toContain('--sleep=1')
+        ->toContain('--max-time=55')
+        ->not->toContain('--stop-when-empty');
+});

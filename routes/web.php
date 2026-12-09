@@ -1,8 +1,8 @@
 <?php
 
 use App\Http\Controllers\CollectionProofController;
-use App\Http\Controllers\CollectionReportPdfController;
-use App\Http\Controllers\CollectionReportXlsxController;
+use App\Http\Controllers\ExportDownloadController;
+use App\Http\Controllers\NotificationOpenController;
 use App\Http\Controllers\PlatformTenantManagementController;
 use App\Http\Controllers\TenantSwitchController;
 use App\Http\Controllers\VerificationController;
@@ -45,17 +45,27 @@ Route::livewire('/cobranzas', 'pages::collections')
     ->middleware('auth')
     ->name('collections.index');
 
-Route::get('/cobranzas/reportes/pdf', CollectionReportPdfController::class)
-    ->middleware('auth')
-    ->name('collections.report.pdf');
-
-Route::get('/cobranzas/reportes/xlsx', CollectionReportXlsxController::class)
-    ->middleware('auth')
-    ->name('collections.report.xlsx');
-
 Route::livewire('/cobranzas/reportes', 'pages::collection-reports')
     ->middleware('auth')
     ->name('collections.report');
+
+Route::get('/exportaciones/{export}/descargar', ExportDownloadController::class)
+    ->middleware('auth')
+    ->whereUuid('export')
+    ->name('exports.download');
+
+Route::livewire('/exportaciones', 'pages::exports')
+    ->middleware(['auth', 'can:viewAny,App\Models\Export'])
+    ->name('exports.index');
+
+Route::get('/notificaciones/{notification}/abrir', NotificationOpenController::class)
+    ->middleware('auth')
+    ->whereUuid('notification')
+    ->name('notifications.open');
+
+Route::livewire('/notificaciones', 'pages::notifications')
+    ->middleware('auth')
+    ->name('notifications.index');
 
 Route::livewire('/cobranzas/registrar', 'pages::collection-create')
     ->middleware('auth')

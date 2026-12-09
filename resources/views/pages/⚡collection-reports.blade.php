@@ -1,6 +1,8 @@
 <?php
 
+use App\Actions\Export\RequestExport;
 use App\Enums\CollectionStatus;
+use App\Enums\ExportType;
 use App\Enums\PaymentMethod;
 use App\Enums\TenantRole;
 use App\Models\CollectionEvent;
@@ -32,6 +34,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     /** @var list<string> */
     public array $currency = [];
 
+    public string $exportNotice = '';
+
     public function mount(): void
     {
         Gate::authorize('viewAny', CollectionEvent::class);
@@ -57,6 +61,27 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         $this->reset(['paymentMethod', 'sellerId', 'city', 'currency']);
         $this->status = CollectionStatus::Accepted->value;
         $this->applyToday();
+    }
+
+    public function requestExport(string $type): void
+    {
+        $user = auth()->user();
+
+        abort_unless($user instanceof User, 403);
+
+        $exportType = ExportType::tryFrom($type);
+
+        abort_if($exportType === null, 404);
+
+        $this->reset('exportNotice');
+
+        $export = app(RequestExport::class)->handle($user, $exportType, $this->filters());
+
+        $this->exportNotice = $export->status->isActive()
+            ? 'Exportación en cola. Te avisaremos por la campanita cuando esté lista.'
+            : 'Ya tienes una exportación con estos filtros en curso.';
+
+        $this->dispatch('exports.requested');
     }
 
     public function render()
@@ -103,9 +128,6 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             )
             ->sortKeys()
             ->values();
-
-        $exportPdfUrl = $this->exportUrl('collections.report.pdf', $filters);
-        $exportXlsxUrl = $this->exportUrl('collections.report.xlsx', $filters);
 
         return $this->view()->with([
             'groups' => $groups,
@@ -181,20 +203,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 )
                 ->values()
                 ->all(),
-            'exportPdfUrl' => $exportPdfUrl,
-            'exportXlsxUrl' => $exportXlsxUrl,
+            'exportNotice' => $this->exportNotice,
         ]);
-    }
-
-    /**
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
-     */
-    private function exportUrl(string $name, array $filters): string
-    {
-        return route($name, array_filter(
-            $filters,
-            fn(string|array $value): bool => is_array($value) ? $value !== [] : $value !== '',
-        ));
     }
 
     /**
@@ -272,11 +282,15 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 </button>
 
                 <div x-show="exportOpen" x-cloak x-transition.origin.top.right
-                    class="absolute right-0 z-40 mt-2 w-60 origin-top-right rounded-2xl border border-line bg-surface p-2 shadow-pop">
-                    <p class="px-3 pb-1 pt-1.5 text-xs font-medium text-muted">Descargar con los filtros actuales</p>
+                    class="absolute right-0 z-40 mt-2 w-64 origin-top-right rounded-2xl border border-line bg-surface p-2 shadow-pop">
+                    <p class="px-3 pb-1 pt-1.5 text-xs font-medium text-muted">
+                        Se generan en segundo plano y te avisamos al terminar
+                    </p>
 
-                    <a href="{{ $exportPdfUrl }}"
-                        class="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink transition hover:bg-brand-50 hover:text-brand-800">
+                    <button type="button" wire:click="requestExport('{{ \App\Enums\ExportType::CollectionReportPdf->value }}')"
+                        x-on:click="exportOpen = false" wire:loading.attr="disabled"
+                        wire:target="requestExport"
+                        class="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink transition hover:bg-brand-50 hover:text-brand-800 disabled:opacity-60">
                         <svg class="mt-0.5 h-4 w-4 shrink-0 text-brand-600" fill="none" stroke="currentColor"
                             stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round"
@@ -286,10 +300,12 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                             <span class="block">PDF</span>
                             <span class="block text-xs font-normal text-muted">Reporte con arqueo y totales</span>
                         </span>
-                    </a>
+                    </button>
 
-                    <a href="{{ $exportXlsxUrl }}"
-                        class="mt-1 flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink transition hover:bg-brand-50 hover:text-brand-800">
+                    <button type="button" wire:click="requestExport('{{ \App\Enums\ExportType::CollectionReportXlsx->value }}')"
+                        x-on:click="exportOpen = false" wire:loading.attr="disabled"
+                        wire:target="requestExport"
+                        class="mt-1 flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink transition hover:bg-brand-50 hover:text-brand-800 disabled:opacity-60">
                         <svg class="mt-0.5 h-4 w-4 shrink-0 text-brand-600" fill="none" stroke="currentColor"
                             stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round"
@@ -299,11 +315,31 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                             <span class="block">Excel (.xlsx)</span>
                             <span class="block text-xs font-normal text-muted">Detalle plano y resumen</span>
                         </span>
+                    </button>
+
+                    <div class="my-1 h-px bg-line"></div>
+
+                    <a href="{{ route('exports.index') }}" x-on:click="exportOpen = false"
+                        class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-ink-soft transition hover:bg-brand-50 hover:text-brand-800">
+                        Mis exportaciones
                     </a>
                 </div>
             </div>
         </div>
     </section>
+
+    @if ($exportNotice !== '')
+        <div x-data="{ shown: true }" x-show="shown"
+            class="flex items-start justify-between gap-3 rounded-2xl border border-brand-200 bg-brand-50 px-4 py-3 text-sm text-brand-800">
+            <p>{{ $exportNotice }}</p>
+            <button type="button" x-on:click="shown = false" aria-label="Cerrar aviso"
+                class="shrink-0 text-brand-700 transition hover:text-brand-800">
+                Cerrar
+            </button>
+        </div>
+    @endif
+
+    <livewire:export-status />
 
     {{-- Panel de filtros --}}
     <section class="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04)]">

@@ -1,10 +1,13 @@
 <?php
 
 use App\Enums\CollectionStatus;
+use App\Enums\ExportStatus;
+use App\Enums\ExportType;
 use App\Enums\PaymentMethod;
 use App\Enums\TenantRole;
 use App\Models\CollectionEvent;
 use App\Models\Customer;
+use App\Models\Export;
 use App\Models\Invoice;
 use App\Models\Receipt;
 use App\Models\ReceiptApplication;
@@ -17,6 +20,8 @@ use App\Support\Collection\CollectionReportPdfGenerator;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Reader\Xlsx as XlsxReader;
@@ -169,6 +174,55 @@ function collectionReportWorkbook(string $contents): Spreadsheet
 }
 
 /**
+ * Pide una exportación desde la pantalla de reportes. La cola de pruebas es
+ * `sync`, así que el job corre en línea y el archivo queda en el disco falso.
+ *
+ * @param  array<string, mixed>  $overrides
+ * @return array{0: Export, 1: string}
+ */
+function collectionReportExport(User $actor, ExportType $type, array $overrides = []): array
+{
+    Storage::fake('exports');
+
+    auth()->login($actor);
+
+    $component = Livewire::test('pages::collection-reports')
+        ->set('from', $overrides['from'] ?? now()->toDateString())
+        ->set('to', $overrides['to'] ?? now()->toDateString())
+        ->set('status', $overrides['status'] ?? CollectionStatus::Accepted->value);
+
+    if (isset($overrides['paymentMethod'])) {
+        $component->set('paymentMethod', $overrides['paymentMethod']);
+    }
+
+    if (isset($overrides['sellerId'])) {
+        $component->set('sellerId', $overrides['sellerId']);
+    }
+
+    if (isset($overrides['city'])) {
+        $component->set('city', $overrides['city']);
+    }
+
+    if (isset($overrides['currency'])) {
+        $component->set('currency', $overrides['currency']);
+    }
+
+    $component->call('requestExport', $type->value)->assertHasNoErrors();
+
+    $export = Export::query()
+        ->where('user_id', $actor->id)
+        ->where('type', $type->value)
+        ->latest()
+        ->firstOrFail();
+
+    expect($export->status)->toBe(ExportStatus::Done);
+
+    $contents = (string) Storage::disk('exports')->get((string) $export->path);
+
+    return [$export, $contents];
+}
+
+/**
  * @return list<string|null>
  */
 function collectionReportFirstColumn(Spreadsheet $workbook, string $sheet, string $range): array
@@ -236,12 +290,10 @@ it('does not expose another tenant collections in the PDF', function () {
     $otherTenantSeller = memberFor($otherTenant, TenantRole::Seller, salesRep: $otherRep);
     app(CurrentTenant::class)->set($otherTenant->id);
 
-    $this->actingAs($otherTenantSeller);
+    [$export, $contents] = collectionReportExport($otherTenantSeller, ExportType::CollectionReportPdf);
 
-    $response = $this->get(route('collections.report.pdf'));
-
-    expect($response)->assertOk();
-    expect($response->getContent())->not->toContain('FAC-9001');
+    expect($export->status)->toBe(ExportStatus::Done)
+        ->and($contents)->not->toContain('FAC-9001');
 });
 
 it('offers PDF and XLSX downloads and no CSV export', function () {
@@ -250,6 +302,8 @@ it('offers PDF and XLSX downloads and no CSV export', function () {
     $this->actingAs($scenario['supervisor']);
 
     expect(Route::has('collections.report.csv'))->toBeFalse();
+    expect(Route::has('collections.report.pdf'))->toBeFalse();
+    expect(Route::has('collections.report.xlsx'))->toBeFalse();
 
     Livewire::test('pages::collection-reports')
         ->assertOk()
@@ -257,7 +311,7 @@ it('offers PDF and XLSX downloads and no CSV export', function () {
         ->assertSee('PDF')
         ->assertSee('Excel (.xlsx)')
         ->assertDontSee('Exportar CSV')
-        ->assertSee(route('collections.report.xlsx', ['from' => now()->toDateString(), 'to' => now()->toDateString()], false));
+        ->assertSee(route('exports.index', absolute: false));
 });
 
 it('renders the PDF report with a single payment method column, arqueo and user identification', function () {
@@ -569,24 +623,20 @@ it('normalizes repeated report filters and ignores invalid values', function () 
         ->and($filters['status'])->toBe(CollectionStatus::Accepted->value);
 });
 
-it('accepts several filters in the PDF download query string', function () {
+it('accepts several filters in the queued PDF export', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['supervisor']);
-
-    $response = $this->get(route('collections.report.pdf', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-        'payment_method' => [PaymentMethod::Cash->value, PaymentMethod::Qr->value],
-        'seller_user_id' => [$scenario['seller']->id, $scenario['otherSeller']->id],
+    [$export, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportPdf, [
+        'paymentMethod' => [PaymentMethod::Cash->value, PaymentMethod::Qr->value],
+        'sellerId' => [$scenario['seller']->id, $scenario['otherSeller']->id],
         'city' => ['Santa Cruz', 'La Paz'],
         'currency' => ['BOB'],
-    ]));
+    ]);
 
-    $response->assertOk();
-    $response->assertHeader('content-type', 'application/pdf');
-
-    expect($response->getContent())->toStartWith('%PDF');
+    expect($export->type)->toBe(ExportType::CollectionReportPdf)
+        ->and($export->filters['payment_method'])->toBe([PaymentMethod::Cash->value, PaymentMethod::Qr->value])
+        ->and($export->filters['city'])->toBe(['Santa Cruz', 'La Paz'])
+        ->and($contents)->toStartWith('%PDF');
 });
 
 it('redirects a user without an active membership away from the report', function () {
@@ -594,52 +644,32 @@ it('redirects a user without an active membership away from the report', functio
 
     $this->actingAs(User::factory()->create());
 
-    $this->get(route('collections.report.pdf'))->assertRedirect();
+    $this->get(route('exports.index'))->assertRedirect();
 });
 
-it('downloads the report as a PDF document', function () {
+it('downloads the report as a queued PDF document', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['supervisor']);
+    [$export, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportPdf);
 
-    $response = $this->get(route('collections.report.pdf', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]));
-
-    $response->assertOk();
-    $response->assertHeader('content-type', 'application/pdf');
-    $response->assertHeader(
-        'content-disposition',
-        'attachment; filename="cobranzas_'.now()->toDateString().'_a_'.now()->toDateString().'.pdf"',
-    );
-
-    expect($response->getContent())->toStartWith('%PDF');
+    expect($export->status)->toBe(ExportStatus::Done)
+        ->and($export->file_name)->toBe('cobranzas_'.now()->toDateString().'_a_'.now()->toDateString().'.pdf')
+        ->and($export->checksum)->toBe(hash('sha256', $contents))
+        ->and($contents)->toStartWith('%PDF');
 });
 
 it('downloads the report as an xlsx workbook with an auditable filename', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['supervisor']);
+    [$export, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
 
-    $response = $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]));
+    expect($export->checksum)->toBe(hash('sha256', $contents));
 
-    $response->assertOk();
-    $response->assertHeader(
-        'content-type',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    );
-
-    $contents = (string) $response->getContent();
     $filename = 'cobranzas_'.now()->toDateString().'_a_'.now()->toDateString()
         .'_'.substr(hash('sha256', $contents), 0, 16).'.xlsx';
 
-    $response->assertHeader('content-disposition', 'attachment; filename="'.$filename.'"');
-
-    expect($filename)->toMatch('/^cobranzas_\d{4}-\d{2}-\d{2}_a_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}\.xlsx$/');
+    expect($export->file_name)->toBe($filename)
+        ->and($filename)->toMatch('/^cobranzas_\d{4}-\d{2}-\d{2}_a_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}\.xlsx$/');
 
     $workbook = collectionReportWorkbook($contents);
 
@@ -666,12 +696,9 @@ it('lists the xlsx detail as a flat list ordered by creation date', function () 
     $scenario['flash']->forceFill(['created_at' => now()->subMinutes(90)])->saveQuietly();
     $scenario['foreign']->forceFill(['created_at' => now()->subMinutes(30)])->saveQuietly();
 
-    $this->actingAs($scenario['supervisor']);
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
 
-    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]))->getContent());
+    $workbook = collectionReportWorkbook($contents);
 
     expect(array_values(array_filter(collectionReportFirstColumn($workbook, 'Detalle', 'A7:A30'))))
         ->toBe(['RP-000000004', 'RP-000000005', 'RP-000000001', 'RP-000000002']);
@@ -682,12 +709,9 @@ it('lists the xlsx detail as a flat list ordered by creation date', function () 
 it('writes the summary totals by currency, method and city in the xlsx', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['supervisor']);
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
 
-    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]))->getContent());
+    $workbook = collectionReportWorkbook($contents);
 
     $summary = $workbook->getSheetByName('Resumen');
     expect($summary)->not->toBeNull();
@@ -725,14 +749,12 @@ it('writes the summary totals by currency, method and city in the xlsx', functio
 it('exports the xlsx applying the report filters', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['supervisor']);
-
-    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx, [
         'city' => ['Santa Cruz'],
-        'payment_method' => [PaymentMethod::Qr->value],
-    ]))->getContent());
+        'paymentMethod' => [PaymentMethod::Qr->value],
+    ]);
+
+    $workbook = collectionReportWorkbook($contents);
 
     expect(array_values(array_filter(collectionReportFirstColumn($workbook, 'Detalle', 'A7:A30'))))
         ->toBe(['RP-000000002']);
@@ -743,12 +765,9 @@ it('exports the xlsx applying the report filters', function () {
 it('limits the xlsx export to the collections of the current seller', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['seller']);
+    [, $contents] = collectionReportExport($scenario['seller'], ExportType::CollectionReportXlsx);
 
-    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]))->getContent());
+    $workbook = collectionReportWorkbook($contents);
 
     $codes = array_values(array_filter(collectionReportFirstColumn($workbook, 'Detalle', 'A7:A30')));
 
@@ -763,12 +782,9 @@ it('keeps user provided text out of formula cells in the xlsx detail', function 
 
     $scenario['flash']->forceFill(['flash_customer_name' => '=1+1'])->saveQuietly();
 
-    $this->actingAs($scenario['supervisor']);
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
 
-    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]))->getContent());
+    $workbook = collectionReportWorkbook($contents);
 
     $detail = $workbook->getSheetByName('Detalle');
     expect($detail)->not->toBeNull();
@@ -789,12 +805,9 @@ it('keeps user provided text out of formula cells in the xlsx detail', function 
 it('writes amounts and dates as numeric cells in the xlsx detail', function () {
     $scenario = collectionReportScenario();
 
-    $this->actingAs($scenario['supervisor']);
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
 
-    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
-        'from' => now()->toDateString(),
-        'to' => now()->toDateString(),
-    ]))->getContent());
+    $workbook = collectionReportWorkbook($contents);
 
     $detail = $workbook->getSheetByName('Detalle');
     expect($detail)->not->toBeNull();
@@ -814,5 +827,5 @@ it('writes amounts and dates as numeric cells in the xlsx detail', function () {
 });
 
 it('redirects a guest away from the xlsx export', function () {
-    $this->get(route('collections.report.xlsx'))->assertRedirect();
+    $this->get(route('exports.download', (string) Str::uuid()))->assertRedirect();
 });

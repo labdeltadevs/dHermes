@@ -171,6 +171,10 @@
                     </nav>
                 </div>
 
+                <div class="shrink-0">
+                    <livewire:notifications-bell />
+                </div>
+
                 <div class="hidden shrink-0 items-center gap-3 md:flex">
                     <button type="button" data-pwa-install hidden class="btn btn-outline btn-sm">
                         Instalar app
@@ -214,6 +218,16 @@
                                         d="M20 21a8 8 0 0 0-16 0M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z" />
                                 </svg>
                                 Mi perfil
+                            </a>
+
+                            <a href="{{ route('exports.index') }}" wire:navigate
+                                class="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink-soft transition hover:bg-brand-50 hover:text-brand-800">
+                                <svg class="size-4 text-brand-600" fill="none" stroke="currentColor"
+                                    viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                        d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16" />
+                                </svg>
+                                Mis exportaciones
                             </a>
 
                             <button type="button" data-pwa-install hidden
@@ -395,6 +409,16 @@
                                 d="M20 21a8 8 0 0 0-16 0M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z" />
                         </svg>
                         Mi perfil
+                    </a>
+
+                    <a href="{{ route('exports.index') }}" wire:navigate
+                        class="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-ink-soft transition hover:bg-brand-50 hover:text-brand-800">
+                        <svg class="size-5 text-brand-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                            aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16" />
+                        </svg>
+                        Mis exportaciones
                     </a>
 
                     @if ($hasAdminAccess)
