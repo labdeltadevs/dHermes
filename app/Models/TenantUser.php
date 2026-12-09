@@ -19,12 +19,13 @@ use Illuminate\Support\Carbon;
  * @property string $tenant_id
  * @property string $user_id
  * @property TenantRole $role
+ * @property string|null $city
  * @property string|null $sales_rep_id
  * @property bool $active
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
-#[Fillable(['tenant_id', 'user_id', 'role', 'sales_rep_id', 'active'])]
+#[Fillable(['tenant_id', 'user_id', 'role', 'city', 'sales_rep_id', 'active'])]
 #[ObservedBy(TenantUserObserver::class)]
 class TenantUser extends Model
 {

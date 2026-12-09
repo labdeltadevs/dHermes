@@ -369,6 +369,9 @@
                 @if ($sellerName !== null)
                     <span class="dot">·</span><span><strong>Vendedor(es):</strong> {{ $sellerName }}</span>
                 @endif
+                @if ($cityNames !== null)
+                    <span class="dot">·</span><span><strong>Ciudad(es):</strong> {{ $cityNames }}</span>
+                @endif
                 <span class="dot">·</span><span><strong>Generado por:</strong> {{ $generatedByName ?? '—' }}</span>
             </td>
         </tr>
@@ -379,12 +382,13 @@
             <thead>
                 <tr>
                     <th style="width: 9%">Identificador</th>
-                    <th style="width: 19%">Factura(s)</th>
-                    <th style="width: 19%">Cliente</th>
-                    <th style="width: 14%">Cobrado por</th>
-                    <th style="width: 12%">Forma de pago</th>
-                    <th style="width: 10%">Fecha / hora</th>
-                    <th class="num" style="width: 10%">Monto</th>
+                    <th style="width: 18%">Factura(s)</th>
+                    <th style="width: 17%">Cliente</th>
+                    <th style="width: 12%">Cobrado por</th>
+                    <th style="width: 8%">Ciudad</th>
+                    <th style="width: 11%">Forma de pago</th>
+                    <th style="width: 9%">Fecha / hora</th>
+                    <th class="num" style="width: 9%">Monto</th>
                     <th style="width: 7%">Estado</th>
                 </tr>
             </thead>
@@ -404,6 +408,7 @@
                             @endif
                         </td>
                         <td class="muted">{{ $row['seller'] !== '' ? $row['seller'] : '—' }}</td>
+                        <td class="muted">{{ $row['city'] !== '' ? $row['city'] : '—' }}</td>
                         <td class="muted">{{ $row['method_label'] }}</td>
                         <td class="muted">{{ $row['created_at'] }}</td>
                         <td class="num amt">{{ number_format($row['amount'], 2, ',', '.') }}</td>
@@ -447,6 +452,30 @@
                             <td class="muted">{{ $m['label'] }}</td>
                             <td class="num">{{ number_format($m['total'], 2, ',', '.') }}</td>
                             <td class="num">{{ number_format($m['count'], 0, ',', '.') }}</td>
+                        </tr>
+                    @endforeach
+                @endforeach
+            </tbody>
+        </table>
+
+        <div class="section-title">Totales por ciudad</div>
+        <table class="data">
+            <thead>
+                <tr>
+                    <th>Ciudad</th>
+                    <th>Moneda</th>
+                    <th class="num" style="width: 15%">Cobros</th>
+                    <th class="num" style="width: 20%">Monto</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach ($cityTotals as $cct)
+                    @foreach ($cct['currencies'] as $currencyTotal)
+                        <tr>
+                            <td>{{ $cct['city'] }}</td>
+                            <td class="muted">{{ $currencyTotal['currency'] }}</td>
+                            <td class="num">{{ number_format($currencyTotal['count'], 0, ',', '.') }}</td>
+                            <td class="num">{{ number_format($currencyTotal['total'], 2, ',', '.') }}</td>
                         </tr>
                     @endforeach
                 @endforeach

@@ -8,6 +8,7 @@ use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Receipt;
 use App\Models\ReceiptApplication;
+use App\Models\TenantUser;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Support\Carbon;
@@ -17,7 +18,7 @@ final class CollectionReportPdfGenerator
 {
     /**
      * @param  Collection<int, CollectionEvent>  $events
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      */
     public function generate(
         Collection $events,
@@ -27,6 +28,7 @@ final class CollectionReportPdfGenerator
         ?string $statusLabel,
         ?string $paymentMethodLabel,
         ?string $generatedByName,
+        ?string $cityNames = null,
     ): string {
         $html = $this->generateHtml(
             $events,
@@ -36,6 +38,7 @@ final class CollectionReportPdfGenerator
             $statusLabel,
             $paymentMethodLabel,
             $generatedByName,
+            $cityNames,
         );
 
         $options = new Options;
@@ -53,7 +56,7 @@ final class CollectionReportPdfGenerator
 
     /**
      * @param  Collection<int, CollectionEvent>  $events
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      */
     public function generateHtml(
         Collection $events,
@@ -63,11 +66,36 @@ final class CollectionReportPdfGenerator
         ?string $statusLabel,
         ?string $paymentMethodLabel,
         ?string $generatedByName,
+        ?string $cityNames = null,
     ): string {
         $invoiceNumbers = $this->invoiceNumbersByEvent($events);
 
+        $cityByUser = TenantUser::query()
+            ->whereIn('user_id', $events->pluck('seller_user_id')->filter()->unique()->values()->all())
+            ->pluck('city', 'user_id');
+
         $rows = $events
-            ->map(fn (CollectionEvent $event): array => $this->row($event, $invoiceNumbers[$event->id] ?? ''))
+            ->map(fn (CollectionEvent $event): array => $this->row(
+                $event,
+                $invoiceNumbers[$event->id] ?? '',
+                $cityByUser->get($event->seller_user_id),
+            ))
+            ->values();
+
+        $cityTotals = $rows
+            ->groupBy(fn (array $row): string => $row['city'] !== '' ? $row['city'] : 'Sin ciudad')
+            ->map(fn ($group, string $city): array => [
+                'city' => $city,
+                'count' => $group->count(),
+                'currencies' => $group->groupBy('currency')
+                    ->map(fn ($currencyRows, string $currency): array => [
+                        'currency' => $currency,
+                        'count' => $currencyRows->count(),
+                        'total' => (float) $currencyRows->sum('amount'),
+                    ])
+                    ->values(),
+            ])
+            ->sortKeys()
             ->values();
 
         $arqueo = $rows
@@ -99,9 +127,11 @@ final class CollectionReportPdfGenerator
             'statusLabel' => $statusLabel,
             'paymentMethodLabel' => $paymentMethodLabel,
             'generatedByName' => $generatedByName,
+            'cityNames' => $cityNames,
             'reportCode' => 'RCO-'.$generatedAt->format('Ymd-His'),
             'rows' => $rows,
             'arqueo' => $arqueo,
+            'cityTotals' => $cityTotals,
             'totalCount' => $rows->count(),
             'generatedAt' => $generatedAt,
         ])->render();
@@ -231,12 +261,13 @@ final class CollectionReportPdfGenerator
      *     cardcode: string,
      *     customer: string,
      *     seller: string,
+     *     city: string,
      *     status: string,
      *     method: string,
      *     method_label: string
      * }
      */
-    private function row(CollectionEvent $event, string $invoiceNumbers): array
+    private function row(CollectionEvent $event, string $invoiceNumbers, ?string $city): array
     {
         $invoice = $event->getRelation('invoice');
         $cardcode = (string) ($event->flash_cardcode ?? '');
@@ -260,6 +291,7 @@ final class CollectionReportPdfGenerator
             'cardcode' => $cardcode,
             'customer' => $customer,
             'seller' => (string) $event->seller->name,
+            'city' => (string) ($city ?? ''),
             'status' => $event->status->label(),
             'method' => $event->payment_method->value,
             'method_label' => $event->payment_method->label(),

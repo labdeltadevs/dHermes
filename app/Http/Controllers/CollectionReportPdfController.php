@@ -44,6 +44,8 @@ final class CollectionReportPdfController extends Controller
             ->filter()
             ->implode(', ');
 
+        $cityNames = $filters['city'] === [] ? null : implode(', ', $filters['city']);
+
         $pdf = app(CollectionReportPdfGenerator::class)->generate(
             $events,
             $filters,
@@ -52,6 +54,7 @@ final class CollectionReportPdfController extends Controller
             $statusLabel,
             $paymentMethodLabels === '' ? null : $paymentMethodLabels,
             (string) $user->name,
+            $cityNames,
         );
 
         $filename = 'cobranzas_'.$filters['from'].'_a_'.$filters['to'].'.pdf';

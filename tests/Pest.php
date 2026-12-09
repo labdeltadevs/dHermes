@@ -67,6 +67,7 @@ function memberFor(
     TenantRole $role = TenantRole::Seller,
     ?User $user = null,
     ?SalesRep $salesRep = null,
+    ?string $city = null,
 ): User {
     app(CurrentTenant::class)->set($tenant->id);
 
@@ -76,6 +77,7 @@ function memberFor(
         'tenant_id' => $tenant->id,
         'user_id' => $user->id,
         'role' => $role,
+        'city' => $city,
         'sales_rep_id' => $salesRep?->id,
     ]);
 

@@ -10,7 +10,7 @@ use Illuminate\Support\Carbon;
 final class CollectionReportFilters
 {
     /**
-     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, currency: list<string>}
+     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
      */
     public static function fromRequest(Request $request): array
     {
@@ -26,6 +26,7 @@ final class CollectionReportFilters
             'status' => $status,
             'payment_method' => self::values($request->query('payment_method'), array_values(PaymentMethod::values())),
             'seller_user_id' => self::values($request->query('seller_user_id')),
+            'city' => self::values($request->query('city')),
             'currency' => self::values($request->query('currency')),
         ];
     }

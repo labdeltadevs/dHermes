@@ -18,6 +18,7 @@ class TenantUserFactory extends Factory
             'tenant_id' => fn (): string => app(CurrentTenant::class)->requireId(),
             'user_id' => User::factory(),
             'role' => 'seller',
+            'city' => null,
             'sales_rep_id' => null,
             'active' => true,
         ];

@@ -23,9 +23,9 @@ function collectionReportScenario(): array
     $tenant = tenantContext(['code' => 'RP']);
 
     $rep = SalesRep::factory()->create(['tenant_id' => $tenant->id]);
-    $seller = memberFor($tenant, TenantRole::Seller, salesRep: $rep);
+    $seller = memberFor($tenant, TenantRole::Seller, salesRep: $rep, city: 'Santa Cruz');
     $supervisor = memberFor($tenant, TenantRole::Supervisor);
-    $otherSeller = memberFor($tenant, TenantRole::Seller, salesRep: $rep);
+    $otherSeller = memberFor($tenant, TenantRole::Seller, salesRep: $rep, city: 'La Paz');
 
     $customer = Customer::factory()->create([
         'tenant_id' => $tenant->id,
@@ -134,7 +134,7 @@ function collectionReportScenario(): array
 }
 
 /**
- * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, currency: list<string>}
+ * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
  */
 function collectionReportFilters(array $overrides = []): array
 {
@@ -144,6 +144,7 @@ function collectionReportFilters(array $overrides = []): array
         'status' => CollectionStatus::Accepted->value,
         'payment_method' => [],
         'seller_user_id' => [],
+        'city' => [],
         'currency' => [],
     ], $overrides);
 }
@@ -363,6 +364,39 @@ it('allows an approver to filter the report by several sellers at once', functio
         ->assertSee('FAC-9002');
 });
 
+it('filters the report by city', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->assertSee('FAC-9002')
+        ->set('city', ['Santa Cruz'])
+        ->assertSee('FAC-9001')
+        ->assertDontSee('FAC-9002')
+        ->set('city', ['La Paz'])
+        ->assertSee('FAC-9002')
+        ->assertDontSee('FAC-9001')
+        ->set('city', ['Santa Cruz', 'La Paz'])
+        ->assertSee('FAC-9001')
+        ->assertSee('FAC-9002')
+        ->set('city', [])
+        ->assertSee('FAC-9002');
+});
+
+it('shows the totals by city in the report', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->assertSee('Totales por ciudad')
+        ->assertSee('Santa Cruz')
+        ->assertSee('La Paz')
+        ->assertSee('350,00')
+        ->assertSee('400,00');
+});
+
 it('allows filtering the report by several payment methods at once', function () {
     $scenario = collectionReportScenario();
 
@@ -413,6 +447,7 @@ it('renders the report header with several sellers and payment methods', functio
     $filters = collectionReportFilters([
         'payment_method' => [PaymentMethod::Cash->value, PaymentMethod::Qr->value],
         'seller_user_id' => [$scenario['seller']->id, $scenario['otherSeller']->id],
+        'city' => ['Santa Cruz', 'La Paz'],
         'currency' => ['BOB', 'USD'],
     ]);
 
@@ -428,20 +463,49 @@ it('renders the report header with several sellers and payment methods', functio
         CollectionStatus::Accepted->label(),
         'Efectivo, QR',
         (string) $scenario['supervisor']->name,
+        'Santa Cruz, La Paz',
     );
 
     expect($html)
         ->toContain('Vendedor(es):')
         ->toContain('Ana, Beto')
+        ->toContain('Ciudad(es):')
+        ->toContain('Santa Cruz, La Paz')
         ->toContain('Método(s):')
         ->toContain('Efectivo, QR')
         ->toContain('BOB, USD');
+});
+
+it('includes the city column and totals by city in the PDF', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $filters = collectionReportFilters();
+    $events = app(CollectionQuery::class)->filtered($scenario['supervisor'], $filters)->get();
+
+    $html = app(CollectionReportPdfGenerator::class)->generateHtml(
+        $events,
+        $filters,
+        'Empresa Reporte',
+        null,
+        CollectionStatus::Accepted->label(),
+        null,
+        (string) $scenario['supervisor']->name,
+    );
+
+    expect($html)
+        ->toContain('Ciudad')
+        ->toContain('Totales por ciudad')
+        ->toContain('Santa Cruz')
+        ->toContain('La Paz');
 });
 
 it('normalizes repeated report filters and ignores invalid values', function () {
     $request = Request::create('/cobranzas/reportes/pdf', 'GET', [
         'payment_method' => [PaymentMethod::Cash->value, 'inexistente', PaymentMethod::Cash->value],
         'seller_user_id' => ['vendedor-a', 'vendedor-b', ''],
+        'city' => ['Santa Cruz', 'Santa Cruz', ''],
         'currency' => ['BOB'],
         'status' => 'inexistente',
     ]);
@@ -450,6 +514,7 @@ it('normalizes repeated report filters and ignores invalid values', function () 
 
     expect($filters['payment_method'])->toBe([PaymentMethod::Cash->value])
         ->and($filters['seller_user_id'])->toBe(['vendedor-a', 'vendedor-b'])
+        ->and($filters['city'])->toBe(['Santa Cruz'])
         ->and($filters['currency'])->toBe(['BOB'])
         ->and($filters['status'])->toBe(CollectionStatus::Accepted->value);
 });
@@ -464,6 +529,7 @@ it('accepts several filters in the PDF download query string', function () {
         'to' => now()->toDateString(),
         'payment_method' => [PaymentMethod::Cash->value, PaymentMethod::Qr->value],
         'seller_user_id' => [$scenario['seller']->id, $scenario['otherSeller']->id],
+        'city' => ['Santa Cruz', 'La Paz'],
         'currency' => ['BOB'],
     ]));
 

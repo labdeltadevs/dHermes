@@ -27,6 +27,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     public array $sellerId = [];
 
     /** @var list<string> */
+    public array $city = [];
+
+    /** @var list<string> */
     public array $currency = [];
 
     public function mount(): void
@@ -51,7 +54,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
     public function clearFilters(): void
     {
-        $this->reset(['paymentMethod', 'sellerId', 'currency']);
+        $this->reset(['paymentMethod', 'sellerId', 'city', 'currency']);
         $this->status = CollectionStatus::Accepted->value;
         $this->applyToday();
     }
@@ -75,17 +78,39 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             ->filter(fn (array $group): bool => $group['events']->isNotEmpty())
             ->values();
 
+        $cityByUser = TenantUser::query()
+            ->whereIn('user_id', $events->pluck('seller_user_id')->filter()->unique()->values()->all())
+            ->pluck('city', 'user_id');
+
+        $cityTotals = $events
+            ->groupBy(fn (CollectionEvent $event): string => (string) ($cityByUser->get($event->seller_user_id) ?: 'Sin ciudad'))
+            ->map(fn ($group, string $city): array => [
+                'city' => $city,
+                'count' => $group->count(),
+                'currencies' => $group->groupBy('currency')
+                    ->map(fn ($rows, string $currency): array => [
+                        'currency' => $currency,
+                        'total' => (float) $rows->sum(fn (CollectionEvent $event): float => (float) $event->amount),
+                    ])
+                    ->values(),
+            ])
+            ->sortKeys()
+            ->values();
+
         $exportPdfUrl = route('collections.report.pdf', array_filter([
             'from' => $filters['from'],
             'to' => $filters['to'],
             'status' => $filters['status'],
             'payment_method' => $filters['payment_method'],
             'seller_user_id' => $filters['seller_user_id'],
+            'city' => $filters['city'],
             'currency' => $filters['currency'],
         ], fn ($value): bool => is_array($value) ? $value !== [] : $value !== ''));
 
         return $this->view()->with([
             'groups' => $groups,
+            'cityByUser' => $cityByUser,
+            'cityTotals' => $cityTotals,
             'totalCount' => $events->count(),
             'totalsByCurrency' => $events->groupBy('currency')->map(
                 fn ($group, string $currency): array => [
@@ -111,6 +136,19 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                     ->values()
                     ->all()
                 : [],
+            'cityOptions' => TenantUser::query()
+                ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
+                ->whereNotNull('city')
+                ->where('city', '<>', '')
+                ->distinct()
+                ->orderBy('city')
+                ->pluck('city')
+                ->map(fn (mixed $city): array => [
+                    'value' => (string) $city,
+                    'label' => (string) $city,
+                ])
+                ->values()
+                ->all(),
             'currencies' => $query->for($user)->reorder()->select('currency')->distinct()->orderBy('currency')
                 ->pluck('currency')
                 ->map(fn (string $currency): array => [
@@ -133,7 +171,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     }
 
     /**
-     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, currency: list<string>}
+     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
      */
     private function filters(): array
     {
@@ -143,6 +181,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             'status' => $this->status,
             'payment_method' => $this->paymentMethod,
             'seller_user_id' => $this->sellerId,
+            'city' => $this->city,
             'currency' => $this->currency,
         ];
     }
@@ -216,6 +255,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             @if ($isApprover)
                 <x-multi-select id="report-seller" label="Vendedor" property="sellerId"
                     :options="$sellers" :selected="$sellerId" />
+
+                <x-multi-select id="report-city" label="Ciudad" property="city"
+                    :options="$cityOptions" :selected="$city" />
             @endif
 
             <x-multi-select id="report-currency" label="Moneda" property="currency"
@@ -263,6 +305,29 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         </section>
     @endif
 
+    @if ($cityTotals->isNotEmpty())
+        <section class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-ink">Totales por ciudad</h2>
+                <span class="badge bg-black/[0.04] text-muted">{{ $cityTotals->count() }} ciudades</span>
+            </div>
+
+            <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                @foreach ($cityTotals as $total)
+                    <article wire:key="city-total-{{ $total['city'] }}" class="stat">
+                        <p class="stat-label">{{ $total['city'] }}</p>
+                        @foreach ($total['currencies'] as $currencyTotal)
+                            <p class="mt-2 text-lg font-semibold text-ink">
+                                {{ $currencyTotal['currency'] }} {{ $money($currencyTotal['total']) }}
+                            </p>
+                        @endforeach
+                        <p class="mt-1 text-xs text-muted">{{ number_format($total['count'], 0, ',', '.') }} cobros</p>
+                    </article>
+                @endforeach
+            </div>
+        </section>
+    @endif
+
     @forelse ($groups as $group)
         <section class="space-y-3" wire:key="report-group-{{ $group['method']->value }}">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -282,7 +347,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
             <div class="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_2px_rgb(0_0_0/0.05)]">
                 <div class="overflow-x-auto">
-                    <table class="w-full min-w-[1200px] border-collapse text-[13px] leading-5">
+                    <table class="w-full min-w-[1300px] border-collapse text-[13px] leading-5">
                         <thead>
                             <tr class="border-b border-black/[0.07] bg-[#FAFAF8] text-left">
                                 <th class="whitespace-nowrap px-4 py-3 pl-5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/45">
@@ -301,6 +366,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                     Cliente</th>
                                 <th class="whitespace-nowrap px-4 py-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/45">
                                     Cobrado por</th>
+                                <th class="whitespace-nowrap px-4 py-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/45">
+                                    Ciudad</th>
                                 <th class="whitespace-nowrap px-4 py-3 pr-5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/45">
                                     Estado</th>
                             </tr>
@@ -331,6 +398,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                     </td>
                                     <td class="max-w-[180px] truncate px-4 py-3 align-middle text-black/70">
                                         {{ $event->seller?->name ?? '—' }}
+                                    </td>
+                                    <td class="whitespace-nowrap px-4 py-3 align-middle text-black/70">
+                                        {{ $cityByUser->get($event->seller_user_id) ?: '—' }}
                                     </td>
                                     <td class="whitespace-nowrap px-4 py-3 pr-5 align-middle">
                                         <span class="badge bg-black/[0.04] text-muted">{{ $event->status->label() }}</span>

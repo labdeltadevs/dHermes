@@ -7,6 +7,7 @@ use App\Models\TenantUser;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\Tenancy\CurrentTenant;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
@@ -32,15 +33,39 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
 
     public string $role = 'seller';
 
+    public ?string $city = 'La Paz';
+
     public ?string $salesRepId = null;
 
     public bool $active = true;
 
     public string $password = '';
 
+    public string $cityFilter = '';
+
+    public bool $groupByCity = false;
+
     public function mount(): void
     {
         Gate::authorize(Permission::UsersManage->value);
+    }
+
+    public function updated(string $property): void
+    {
+        if ($property === 'cityFilter') {
+            $this->resetPage();
+        }
+    }
+
+    public function clearFilters(): void
+    {
+        $this->reset('cityFilter');
+        $this->resetPage();
+    }
+
+    public function toggleGrouping(): void
+    {
+        $this->groupByCity = ! $this->groupByCity;
     }
 
     public function create(): void
@@ -61,6 +86,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
         $this->name = $membership->user->name;
         $this->email = $membership->user->email;
         $this->role = $membership->role->value;
+        $this->city = $membership->city;
         $this->salesRepId = $membership->sales_rep_id;
         $this->active = $membership->active && $membership->user->active;
         $this->password = '';
@@ -84,6 +110,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                 Rule::unique('users', 'email')->ignore($this->editingUserId),
             ],
             'role' => ['required', Rule::in(TenantRole::values())],
+            'city' => ['nullable', 'string', 'max:120'],
             'salesRepId' => [
                 Rule::requiredIf(fn (): bool => $this->role === TenantRole::Seller->value),
                 'nullable',
@@ -99,14 +126,16 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
         ]);
 
         $salesRepId = $this->role === TenantRole::Seller->value ? $this->salesRepId : null;
+        $isSellerOrCollector = in_array($this->role, [TenantRole::Seller->value, TenantRole::Collector->value], true);
+        $city = $isSellerOrCollector ? $this->normalizeCity($this->city) : null;
 
         if ($this->editingUserId === null) {
-            $this->createUser($tenantId, $salesRepId);
+            $this->createUser($tenantId, $salesRepId, $city);
 
             return;
         }
 
-        $this->updateUser($tenantId, $salesRepId);
+        $this->updateUser($tenantId, $salesRepId, $city);
     }
 
     public function toggleActive(string $userId): void
@@ -164,26 +193,90 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
 
     public function render()
     {
-        $tenantId = app(CurrentTenant::class)->id();
+        $tenantId = app(CurrentTenant::class)->requireId();
+        $query = $this->membershipsQuery($tenantId);
+
+        if ($this->groupByCity) {
+            $query->reorder()->orderBy('tenant_users.city')->orderByRaw('lower(users.name)');
+
+            $memberships = $query->get();
+            $groupedMemberships = $memberships
+                ->groupBy(fn (TenantUser $membership): string => $membership->city ?: 'Sin ciudad')
+                ->sortKeys();
+        } else {
+            $memberships = $query->paginate(25)->onEachSide(1)->withQueryString();
+            $groupedMemberships = collect();
+        }
 
         return $this->view()->with([
-            'memberships' => TenantUser::query()
-                ->with(['user', 'salesRep'])
-                ->join('users', 'users.id', '=', 'tenant_users.user_id')
-                ->where('tenant_users.tenant_id', $tenantId)
-                ->orderByRaw('lower(users.name)')
-                ->select('tenant_users.*')
-                ->paginate(25)
-                ->onEachSide(1)
-                ->withQueryString(),
+            'memberships' => $memberships,
+            'groupedMemberships' => $groupedMemberships,
+            'cities' => $this->cities(),
+            'citySummary' => $this->citySummary($tenantId),
             'salesReps' => SalesRep::query()->where('active', true)->orderBy('name')->get(),
             'roles' => TenantRole::cases(),
         ]);
     }
 
-    private function createUser(string $tenantId, ?string $salesRepId): void
+    /**
+     * @return Builder<TenantUser>
+     */
+    private function membershipsQuery(string $tenantId): Builder
     {
-        $user = DB::transaction(function () use ($tenantId, $salesRepId): User {
+        return TenantUser::query()
+            ->with(['user', 'salesRep'])
+            ->join('users', 'users.id', '=', 'tenant_users.user_id')
+            ->where('tenant_users.tenant_id', $tenantId)
+            ->when($this->cityFilter === '__none', fn (Builder $query): Builder => $query->whereNull('tenant_users.city'))
+            ->when(
+                $this->cityFilter !== '' && $this->cityFilter !== '__none',
+                fn (Builder $query): Builder => $query->where('tenant_users.city', $this->cityFilter),
+            )
+            ->orderByRaw('lower(users.name)')
+            ->select('tenant_users.*');
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, string>
+     */
+    private function cities(): \Illuminate\Support\Collection
+    {
+        return TenantUser::query()
+            ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
+            ->whereNotNull('city')
+            ->where('city', '<>', '')
+            ->distinct()
+            ->orderBy('city')
+            ->pluck('city')
+            ->map(fn (mixed $city): string => (string) $city)
+            ->values();
+    }
+
+    /**
+     * @return \Illuminate\Support\Collection<int, TenantUser>
+     */
+    private function citySummary(string $tenantId): \Illuminate\Support\Collection
+    {
+        return TenantUser::query()
+            ->where('tenant_id', $tenantId)
+            ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
+            ->select('city')
+            ->selectRaw('count(*) as members')
+            ->groupBy('city')
+            ->orderBy('city')
+            ->get();
+    }
+
+    private function normalizeCity(?string $city): ?string
+    {
+        $normalized = trim((string) preg_replace('/\s+/u', ' ', trim((string) $city)));
+
+        return $normalized === '' ? null : $normalized;
+    }
+
+    private function createUser(string $tenantId, ?string $salesRepId, ?string $city): void
+    {
+        $user = DB::transaction(function () use ($tenantId, $salesRepId, $city): User {
             $user = User::create([
                 'name' => $this->name,
                 'email' => Str::lower($this->email),
@@ -195,6 +288,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                 'tenant_id' => $tenantId,
                 'user_id' => $user->id,
                 'role' => $this->role,
+                'city' => $city,
                 'sales_rep_id' => $salesRepId,
                 'active' => $this->active,
             ]);
@@ -207,6 +301,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                 [
                     'email' => $user->email,
                     'role' => $membership->role->value,
+                    'city' => $city,
                     'active' => $this->active,
                 ],
                 auth()->user(),
@@ -219,7 +314,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
         session()->flash('status', 'Usuario '.$user->name.' creado.');
     }
 
-    private function updateUser(string $tenantId, ?string $salesRepId): void
+    private function updateUser(string $tenantId, ?string $salesRepId, ?string $city): void
     {
         $membership = $this->membership((string) $this->editingUserId);
         $isSelf = $membership->user_id === auth()->id();
@@ -246,7 +341,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
             }
         }
 
-        DB::transaction(function () use ($membership, $salesRepId, $tenantId): void {
+        DB::transaction(function () use ($membership, $salesRepId, $city, $tenantId): void {
             $user = $membership->user;
 
             $user->forceFill([
@@ -263,6 +358,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
 
             $membership->forceFill([
                 'role' => $this->role,
+                'city' => $city,
                 'sales_rep_id' => $salesRepId,
                 'active' => $this->active,
             ])->save();
@@ -275,6 +371,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                 [
                     'email' => $user->email,
                     'role' => $membership->role->value,
+                    'city' => $city,
                     'active' => $this->active,
                     'password_changed' => $this->password !== '',
                 ],
@@ -297,8 +394,9 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
 
     private function resetForm(): void
     {
-        $this->reset('showForm', 'editingUserId', 'name', 'email', 'role', 'salesRepId', 'active', 'password');
+        $this->reset('showForm', 'editingUserId', 'name', 'email', 'role', 'city', 'salesRepId', 'active', 'password');
         $this->role = TenantRole::Seller->value;
+        $this->city = 'La Paz';
         $this->active = true;
         $this->resetValidation();
     }
@@ -317,11 +415,56 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
             <p class="mt-1.5 text-sm text-muted">Gestiona las cuentas de tu empresa y sus roles.</p>
         </div>
 
-        <button type="button" wire:click="create"
-            class="btn btn-primary w-full sm:w-auto">
-            Nuevo usuario
-        </button>
+        <div class="flex flex-col gap-2 sm:flex-row">
+            <button type="button" wire:click="toggleGrouping"
+                class="btn btn-outline w-full sm:w-auto">
+                {{ $groupByCity ? 'Ver lista' : 'Agrupar por ciudad' }}
+            </button>
+
+            <button type="button" wire:click="create"
+                class="btn btn-primary w-full sm:w-auto">
+                Nuevo usuario
+            </button>
+        </div>
     </div>
+
+    <section class="card p-4 sm:p-5">
+        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <div>
+                <label for="users-city-filter" class="label">Ciudad</label>
+                <select id="users-city-filter" wire:model.live="cityFilter"
+                    class="select">
+                    <option value="">Todas las ciudades</option>
+                    @foreach ($cities as $city)
+                        <option value="{{ $city }}">{{ $city }}</option>
+                    @endforeach
+                    <option value="__none">Sin ciudad</option>
+                </select>
+            </div>
+
+            @if ($cityFilter !== '')
+                <div class="flex items-end">
+                    <button type="button" wire:click="clearFilters" class="btn btn-outline">
+                        Limpiar filtro
+                    </button>
+                </div>
+            @endif
+        </div>
+
+        @if ($citySummary->isNotEmpty())
+            <div class="mt-4">
+                <p class="text-xs font-semibold uppercase tracking-wide text-muted">Resumen por ciudad</p>
+                <ul class="mt-2 flex flex-wrap gap-2">
+                    @foreach ($citySummary as $summary)
+                        <li wire:key="city-summary-{{ $summary->city ?? 'none' }}" class="chip">
+                            <span class="font-semibold text-ink">{{ $summary->city ?: 'Sin ciudad' }}</span>
+                            <span class="text-muted">{{ (int) $summary->members }} usuarios</span>
+                        </li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
+    </section>
 
     @if ($errors->has('status'))
         <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
@@ -399,6 +542,23 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                         </div>
                     @endif
 
+                    @if (in_array($role, [\App\Enums\TenantRole::Seller->value, \App\Enums\TenantRole::Collector->value], true))
+                        <div>
+                            <label for="user-city" class="label">Ciudad</label>
+                            <input id="user-city" type="text" wire:model="city" list="user-city-options"
+                                maxlength="120" placeholder="Ej. Santa Cruz de la Sierra"
+                                class="input">
+                            <datalist id="user-city-options">
+                                @foreach ($cities as $city)
+                                    <option value="{{ $city }}"></option>
+                                @endforeach
+                            </datalist>
+                            @error('city')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+                    @endif
+
                     <label class="flex items-center gap-2 self-end pb-2 label">
                         <input type="checkbox" wire:model="active" class="size-4 rounded border-line text-brand-700 focus:ring-brand-500">
                         Usuario activo
@@ -417,6 +577,15 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
         </section>
     @endif
 
+    @php
+        $displayGroups = $groupByCity
+            ? $groupedMemberships
+            : collect(['' => $memberships]);
+        $isEmpty = $groupByCity
+            ? $groupedMemberships->isEmpty()
+            : $memberships->isEmpty();
+    @endphp
+
     <section class="overflow-hidden card">
         <div class="hidden overflow-x-auto md:block">
             <table class="min-w-full divide-y divide-line">
@@ -424,93 +593,123 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                     <tr>
                         <th class="table-head">Usuario</th>
                         <th class="table-head">Rol</th>
+                        <th class="table-head">Ciudad</th>
                         <th class="table-head">Vendedor</th>
                         <th class="table-head">Estado</th>
                         <th class="table-head text-right">Acciones</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-line">
-                    @forelse ($memberships as $membership)
-                        <tr wire:key="membership-{{ $membership->id }}">
-                            <td class="whitespace-nowrap px-4 py-4">
-                                <p class="text-sm font-medium text-ink">{{ $membership->user->name }}</p>
-                                <p class="text-xs text-muted">{{ $membership->user->email }}</p>
-                            </td>
-                            <td class="whitespace-nowrap px-4 py-4 text-sm text-ink-soft">{{ $membership->role->label() }}</td>
-                            <td class="whitespace-nowrap px-4 py-4 text-sm text-ink-soft">{{ $membership->salesRep?->name ?? '—' }}</td>
-                            <td class="whitespace-nowrap px-4 py-4">
-                                @if ($membership->active && $membership->user->active)
-                                    <span class="badge bg-emerald-100 text-emerald-700">Activo</span>
-                                @else
-                                    <span class="badge bg-black/[0.04] text-muted">Inactivo</span>
-                                @endif
-                            </td>
-                            <td class="whitespace-nowrap px-4 py-4 text-right text-sm">
-                                <button type="button" wire:click="edit('{{ $membership->user_id }}')" class="font-medium text-brand-700 hover:text-brand-800">
-                                    Editar
-                                </button>
-                                <button type="button" wire:click="toggleActive('{{ $membership->user_id }}')" class="ml-4 font-medium text-muted hover:text-ink">
-                                    {{ $membership->active && $membership->user->active ? 'Desactivar' : 'Activar' }}
-                                </button>
-                            </td>
-                        </tr>
-                    @empty
+                    @if ($isEmpty)
                         <tr>
-                            <td colspan="5" class="px-4 py-8 text-center text-sm text-muted">No hay usuarios registrados.</td>
+                            <td colspan="6" class="px-4 py-8 text-center text-sm text-muted">No hay usuarios registrados.</td>
                         </tr>
-                    @endforelse
+                    @endif
+
+                    @foreach ($displayGroups as $cityName => $cityMemberships)
+                        @if ($groupByCity)
+                            <tr wire:key="city-group-{{ $cityName }}" class="bg-canvas">
+                                <td colspan="6" class="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted">
+                                    {{ $cityName }}
+                                    <span class="ml-1 font-normal normal-case">({{ $cityMemberships->count() }} usuarios)</span>
+                                </td>
+                            </tr>
+                        @endif
+
+                        @foreach ($cityMemberships as $membership)
+                            <tr wire:key="membership-{{ $membership->id }}">
+                                <td class="whitespace-nowrap px-4 py-4">
+                                    <p class="text-sm font-medium text-ink">{{ $membership->user->name }}</p>
+                                    <p class="text-xs text-muted">{{ $membership->user->email }}</p>
+                                </td>
+                                <td class="whitespace-nowrap px-4 py-4 text-sm text-ink-soft">{{ $membership->role->label() }}</td>
+                                <td class="whitespace-nowrap px-4 py-4 text-sm text-ink-soft">{{ $membership->city ?? '—' }}</td>
+                                <td class="whitespace-nowrap px-4 py-4 text-sm text-ink-soft">{{ $membership->salesRep?->name ?? '—' }}</td>
+                                <td class="whitespace-nowrap px-4 py-4">
+                                    @if ($membership->active && $membership->user->active)
+                                        <span class="badge bg-emerald-100 text-emerald-700">Activo</span>
+                                    @else
+                                        <span class="badge bg-black/[0.04] text-muted">Inactivo</span>
+                                    @endif
+                                </td>
+                                <td class="whitespace-nowrap px-4 py-4 text-right text-sm">
+                                    <button type="button" wire:click="edit('{{ $membership->user_id }}')" class="font-medium text-brand-700 hover:text-brand-800">
+                                        Editar
+                                    </button>
+                                    <button type="button" wire:click="toggleActive('{{ $membership->user_id }}')" class="ml-4 font-medium text-muted hover:text-ink">
+                                        {{ $membership->active && $membership->user->active ? 'Desactivar' : 'Activar' }}
+                                    </button>
+                                </td>
+                            </tr>
+                        @endforeach
+                    @endforeach
                 </tbody>
             </table>
         </div>
     </section>
 
     <section class="space-y-3 md:hidden" aria-label="Listado de usuarios">
-        @forelse ($memberships as $membership)
-            <article wire:key="membership-card-{{ $membership->id }}" class="card p-4">
-                <div class="flex items-start justify-between gap-3">
-                    <div class="min-w-0">
-                        <p class="truncate text-sm font-semibold text-ink">{{ $membership->user->name }}</p>
-                        <p class="mt-0.5 truncate text-xs text-muted">{{ $membership->user->email }}</p>
-                    </div>
-
-                    @if ($membership->active && $membership->user->active)
-                        <span class="shrink-0 badge bg-emerald-100 text-emerald-700">Activo</span>
-                    @else
-                        <span class="shrink-0 badge bg-black/[0.04] text-muted">Inactivo</span>
-                    @endif
-                </div>
-
-                <dl class="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-canvas p-3 text-xs">
-                    <div>
-                        <dt class="font-medium text-muted">Rol</dt>
-                        <dd class="mt-0.5 font-semibold text-ink">{{ $membership->role->label() }}</dd>
-                    </div>
-                    <div>
-                        <dt class="font-medium text-muted">Vendedor</dt>
-                        <dd class="mt-0.5 truncate font-semibold text-ink">{{ $membership->salesRep?->name ?? '—' }}</dd>
-                    </div>
-                </dl>
-
-                <div class="mt-3 grid grid-cols-2 gap-2">
-                    <button type="button" wire:click="edit('{{ $membership->user_id }}')"
-                        class="btn btn-soft btn-sm">
-                        Editar
-                    </button>
-                    <button type="button" wire:click="toggleActive('{{ $membership->user_id }}')"
-                        class="btn btn-ghost btn-sm">
-                        {{ $membership->active && $membership->user->active ? 'Desactivar' : 'Activar' }}
-                    </button>
-                </div>
-            </article>
-        @empty
+        @if ($isEmpty)
             <div class="empty-state">
                 <p class="text-sm font-medium text-ink">No hay usuarios registrados.</p>
                 <p class="mt-1 text-sm text-muted">Crea el primer usuario para empezar.</p>
             </div>
-        @endforelse
+        @endif
+
+        @foreach ($displayGroups as $cityName => $cityMemberships)
+            @if ($groupByCity)
+                <p class="px-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted">
+                    {{ $cityName }}
+                    <span class="font-normal normal-case">({{ $cityMemberships->count() }} usuarios)</span>
+                </p>
+            @endif
+
+            @foreach ($cityMemberships as $membership)
+                <article wire:key="membership-card-{{ $membership->id }}" class="card p-4">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <p class="truncate text-sm font-semibold text-ink">{{ $membership->user->name }}</p>
+                            <p class="mt-0.5 truncate text-xs text-muted">{{ $membership->user->email }}</p>
+                        </div>
+
+                        @if ($membership->active && $membership->user->active)
+                            <span class="shrink-0 badge bg-emerald-100 text-emerald-700">Activo</span>
+                        @else
+                            <span class="shrink-0 badge bg-black/[0.04] text-muted">Inactivo</span>
+                        @endif
+                    </div>
+
+                    <dl class="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-canvas p-3 text-xs">
+                        <div>
+                            <dt class="font-medium text-muted">Rol</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">{{ $membership->role->label() }}</dd>
+                        </div>
+                        <div>
+                            <dt class="font-medium text-muted">Ciudad</dt>
+                            <dd class="mt-0.5 truncate font-semibold text-ink">{{ $membership->city ?? '—' }}</dd>
+                        </div>
+                        <div>
+                            <dt class="font-medium text-muted">Vendedor</dt>
+                            <dd class="mt-0.5 truncate font-semibold text-ink">{{ $membership->salesRep?->name ?? '—' }}</dd>
+                        </div>
+                    </dl>
+
+                    <div class="mt-3 grid grid-cols-2 gap-2">
+                        <button type="button" wire:click="edit('{{ $membership->user_id }}')"
+                            class="btn btn-soft btn-sm">
+                            Editar
+                        </button>
+                        <button type="button" wire:click="toggleActive('{{ $membership->user_id }}')"
+                            class="btn btn-ghost btn-sm">
+                            {{ $membership->active && $membership->user->active ? 'Desactivar' : 'Activar' }}
+                        </button>
+                    </div>
+                </article>
+            @endforeach
+        @endforeach
     </section>
 
-    @if ($memberships->hasPages())
+    @if (! $groupByCity && $memberships->hasPages())
         <section class="card p-3">
             {{ $memberships->links('components.pagination') }}
         </section>

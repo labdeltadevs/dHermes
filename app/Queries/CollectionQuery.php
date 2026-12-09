@@ -6,6 +6,7 @@ use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
 use App\Enums\TenantRole;
 use App\Models\CollectionEvent;
+use App\Models\TenantUser;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -41,7 +42,7 @@ final class CollectionQuery
     }
 
     /**
-     * @param  array{search?: string, status?: string, seller_user_id?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
+     * @param  array{search?: string, status?: string, seller_user_id?: string|list<string>, city?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
      * @return Builder<CollectionEvent>
      */
     public function filtered(User $user, array $filters = []): Builder
@@ -83,6 +84,18 @@ final class CollectionQuery
             $query->whereIn('seller_user_id', $sellers);
         }
 
+        $cities = $this->values($filters['city'] ?? '');
+
+        if ($isApprover && $cities !== []) {
+            $usersInCities = TenantUser::query()
+                ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
+                ->whereIn('city', $cities)
+                ->pluck('user_id')
+                ->all();
+
+            $query->whereIn('seller_user_id', $usersInCities);
+        }
+
         $currencies = $this->values($filters['currency'] ?? '');
 
         if ($currencies !== []) {
@@ -110,7 +123,7 @@ final class CollectionQuery
     }
 
     /**
-     * @param  array{search?: string, status?: string, seller_user_id?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
+     * @param  array{search?: string, status?: string, seller_user_id?: string|list<string>, city?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
      * @return Collection<int, \stdClass>
      */
     public function summaryByCurrency(User $user, array $filters = []): Collection

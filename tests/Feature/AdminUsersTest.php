@@ -43,6 +43,53 @@ it('lets an admin create a user in the current tenant', function () {
     ]);
 });
 
+it('prefills the city field with La Paz when creating a user', function () {
+    $tenant = tenantContext();
+    $admin = memberFor($tenant, TenantRole::Admin);
+
+    $this->actingAs($admin);
+    app(CurrentTenant::class)->set($tenant->id);
+
+    Livewire::test('pages::admin.users')
+        ->call('create')
+        ->assertSet('city', 'La Paz');
+});
+
+it('creates a seller with a city and audits it', function () {
+    $tenant = tenantContext();
+    $admin = memberFor($tenant, TenantRole::Admin);
+    $salesRep = SalesRep::factory()->create(['tenant_id' => $tenant->id]);
+
+    $this->actingAs($admin);
+    app(CurrentTenant::class)->set($tenant->id);
+
+    Livewire::test('pages::admin.users')
+        ->call('create')
+        ->set('name', 'Vendedor Ciudad')
+        ->set('email', 'ciudad@dhermes.test')
+        ->set('role', TenantRole::Seller->value)
+        ->set('city', '  Santa   Cruz  ')
+        ->set('salesRepId', $salesRep->id)
+        ->set('password', 'password123')
+        ->set('active', true)
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $user = User::query()->where('email', 'ciudad@dhermes.test')->firstOrFail();
+
+    $this->assertDatabaseHas('tenant_users', [
+        'tenant_id' => $tenant->id,
+        'user_id' => $user->id,
+        'city' => 'Santa Cruz',
+    ]);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $tenant->id,
+        'action' => 'user.created',
+        'entity_id' => $user->id,
+    ]);
+});
+
 it('lets an admin update a user and audits the change', function () {
     $tenant = tenantContext();
     $admin = memberFor($tenant, TenantRole::Admin);
@@ -65,6 +112,51 @@ it('lets an admin update a user and audits the change', function () {
         'action' => 'user.updated',
         'entity_id' => $seller->id,
     ]);
+});
+
+it('updates the city of a user', function () {
+    $tenant = tenantContext();
+    $admin = memberFor($tenant, TenantRole::Admin);
+    $salesRep = SalesRep::factory()->create(['tenant_id' => $tenant->id]);
+    $seller = memberFor($tenant, TenantRole::Seller, salesRep: $salesRep, city: 'La Paz');
+
+    $this->actingAs($admin);
+    app(CurrentTenant::class)->set($tenant->id);
+
+    Livewire::test('pages::admin.users')
+        ->call('edit', $seller->id)
+        ->set('city', 'Cochabamba')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $membership = TenantUser::query()
+        ->where('tenant_id', $tenant->id)
+        ->where('user_id', $seller->id)
+        ->firstOrFail();
+
+    expect($membership->city)->toBe('Cochabamba');
+});
+
+it('filters and groups users by city', function () {
+    $tenant = tenantContext();
+    $admin = memberFor($tenant, TenantRole::Admin);
+    $santaCruz = memberFor($tenant, TenantRole::Seller, city: 'Santa Cruz');
+    $laPaz = memberFor($tenant, TenantRole::Seller, city: 'La Paz');
+
+    $this->actingAs($admin);
+    app(CurrentTenant::class)->set($tenant->id);
+
+    Livewire::test('pages::admin.users')
+        ->set('cityFilter', 'Santa Cruz')
+        ->assertSee($santaCruz->email)
+        ->assertDontSee($laPaz->email)
+        ->set('cityFilter', '__none')
+        ->assertSee($admin->email)
+        ->assertDontSee($santaCruz->email)
+        ->set('cityFilter', '')
+        ->call('toggleGrouping')
+        ->assertSee('Santa Cruz')
+        ->assertSee('La Paz');
 });
 
 it('prevents an admin from deactivating their own account', function () {
