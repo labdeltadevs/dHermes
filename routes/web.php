@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\CollectionProofController;
 use App\Http\Controllers\CollectionReportPdfController;
+use App\Http\Controllers\CollectionReportXlsxController;
 use App\Http\Controllers\PlatformTenantManagementController;
 use App\Http\Controllers\TenantSwitchController;
 use App\Http\Controllers\VerificationController;
@@ -47,6 +48,10 @@ Route::livewire('/cobranzas', 'pages::collections')
 Route::get('/cobranzas/reportes/pdf', CollectionReportPdfController::class)
     ->middleware('auth')
     ->name('collections.report.pdf');
+
+Route::get('/cobranzas/reportes/xlsx', CollectionReportXlsxController::class)
+    ->middleware('auth')
+    ->name('collections.report.xlsx');
 
 Route::livewire('/cobranzas/reportes', 'pages::collection-reports')
     ->middleware('auth')

@@ -1,0 +1,327 @@
+<?php
+
+namespace App\Support\Collection;
+
+use App\Enums\PaymentMethod;
+use App\Models\CollectionEvent;
+use App\Models\Customer;
+use App\Models\Invoice;
+use App\Models\Receipt;
+use App\Models\ReceiptApplication;
+use App\Models\TenantUser;
+use DateTimeInterface;
+use Illuminate\Support\Collection;
+
+/**
+ * Data canónica del reporte de cobranzas: filas planas, arqueo por método y
+ * totales por ciudad. La consumen el PDF y el XLSX para que ambos exporten lo mismo.
+ */
+final class CollectionReportData
+{
+    /**
+     * @param  Collection<int, array{
+     *     id: string,
+     *     number: int,
+     *     number_code: string,
+     *     invoice: string,
+     *     amount: float,
+     *     currency: string,
+     *     created_at: string,
+     *     created_at_value: DateTimeInterface|null,
+     *     cardcode: string,
+     *     customer: string,
+     *     seller: string,
+     *     city: string,
+     *     status: string,
+     *     method: string,
+     *     method_label: string
+     * }>  $rows
+     * @param  Collection<int, array{currency: string, total: float, count: int, methods: array<int, array{label: string, total: float, count: int}>}>  $arqueo
+     * @param  Collection<int, array{city: string, count: int, currencies: array<int, array{currency: string, count: int, total: float}>}>  $cityTotals
+     */
+    private function __construct(
+        public readonly Collection $rows,
+        public readonly Collection $arqueo,
+        public readonly Collection $cityTotals,
+    ) {}
+
+    /**
+     * @param  Collection<int, CollectionEvent>  $events
+     */
+    public static function fromEvents(Collection $events): self
+    {
+        $invoiceNumbers = self::invoiceNumbersByEvent($events);
+
+        $cityByUser = TenantUser::query()
+            ->whereIn('user_id', $events->pluck('seller_user_id')->filter()->unique()->values()->all())
+            ->pluck('city', 'user_id');
+
+        $rows = $events
+            ->map(fn (CollectionEvent $event): array => self::row(
+                $event,
+                $invoiceNumbers[$event->id] ?? '',
+                $cityByUser->get($event->seller_user_id),
+            ))
+            ->values();
+
+        $cityTotals = $rows
+            ->groupBy(fn (array $row): string => $row['city'] !== '' ? $row['city'] : 'Sin ciudad')
+            ->map(fn ($group, string $city): array => [
+                'city' => $city,
+                'count' => $group->count(),
+                'currencies' => $group->groupBy('currency')
+                    ->map(fn ($currencyRows, string $currency): array => [
+                        'currency' => $currency,
+                        'count' => $currencyRows->count(),
+                        'total' => (float) $currencyRows->sum('amount'),
+                    ])
+                    ->values()
+                    ->all(),
+            ])
+            ->sortKeys()
+            ->values();
+
+        $arqueo = $rows
+            ->groupBy('currency')
+            ->map(fn (Collection $group, string $currency): array => [
+                'currency' => $currency,
+                'total' => (float) $group->sum('amount'),
+                'count' => $group->count(),
+                'methods' => collect(PaymentMethod::cases())
+                    ->map(function (PaymentMethod $method) use ($group): array {
+                        $methodRows = $group->where('method', $method->value);
+
+                        return [
+                            'label' => $method->label(),
+                            'total' => (float) $methodRows->sum('amount'),
+                            'count' => $methodRows->count(),
+                        ];
+                    })
+                    ->values()
+                    ->all(),
+            ])
+            ->values();
+
+        return new self($rows, $arqueo, $cityTotals);
+    }
+
+    /**
+     * Filas en orden cronológico de registro, sin agrupaciones.
+     *
+     * @return Collection<int, array{
+     *     id: string,
+     *     number: int,
+     *     number_code: string,
+     *     invoice: string,
+     *     amount: float,
+     *     currency: string,
+     *     created_at: string,
+     *     created_at_value: DateTimeInterface|null,
+     *     cardcode: string,
+     *     customer: string,
+     *     seller: string,
+     *     city: string,
+     *     status: string,
+     *     method: string,
+     *     method_label: string
+     * }>
+     */
+    public function rowsByCreatedAt(): Collection
+    {
+        return $this->rows
+            ->sortBy([
+                fn (array $left, array $right): int => ($left['created_at_value']?->getTimestamp() ?? 0) <=> ($right['created_at_value']?->getTimestamp() ?? 0),
+                fn (array $left, array $right): int => $left['number'] <=> $right['number'],
+            ])
+            ->values();
+    }
+
+    /**
+     * Huella determinística del contenido exportable. Permite comparar dos
+     * archivos generados con los mismos filtros sin abrirlos.
+     */
+    public function checksum(): string
+    {
+        $payload = [
+            'rows' => $this->rowsByCreatedAt()
+                ->map(fn (array $row): array => collect($row)
+                    ->except('created_at_value')
+                    ->all())
+                ->values()
+                ->all(),
+            'arqueo' => $this->arqueo->all(),
+            'cityTotals' => $this->cityTotals->all(),
+        ];
+
+        return hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Resuelve la lista de facturas (NumAtCard) de cada cobro:
+     * - cobro flash: el texto ingresado por el vendedor (separado por comas);
+     * - cobro conciliado: todas las facturas aplicadas al recibo del ERP;
+     * - resto: la factura propia del cobro.
+     *
+     * @param  Collection<int, CollectionEvent>  $events
+     * @return array<string, string>
+     */
+    private static function invoiceNumbersByEvent(Collection $events): array
+    {
+        $numbers = [];
+
+        foreach ($events as $event) {
+            $flash = trim((string) ($event->flash_invoice_number ?? ''));
+
+            if ($flash !== '') {
+                $numbers[$event->id] = self::normalizeInvoiceList($flash);
+            }
+        }
+
+        $docnums = $events
+            ->pluck('erp_docnum')
+            ->filter(fn (mixed $docnum): bool => is_string($docnum) && trim($docnum) !== '')
+            ->map(fn (string $docnum): string => trim($docnum))
+            ->unique()
+            ->values();
+
+        if ($docnums->isNotEmpty()) {
+            $receipts = Receipt::query()
+                ->whereIn('number', $docnums->all())
+                ->get(['id', 'number']);
+
+            if ($receipts->isNotEmpty()) {
+                $applications = ReceiptApplication::query()
+                    ->with('invoice:id,number')
+                    ->whereIn('receipt_id', $receipts->pluck('id')->all())
+                    ->where('invtype', '13')
+                    ->get();
+
+                /** @var array<string, list<string>> $numbersByReceipt */
+                $numbersByReceipt = [];
+
+                foreach ($applications as $application) {
+                    $invoice = $application->invoice;
+
+                    if (! $invoice instanceof Invoice) {
+                        continue;
+                    }
+
+                    $numbersByReceipt[$application->receipt_id][] = (string) $invoice->number;
+                }
+
+                /** @var array<string, list<string>> $numbersByDocnum */
+                $numbersByDocnum = [];
+
+                foreach ($receipts as $receipt) {
+                    $numbersByDocnum[(string) $receipt->number] = $numbersByReceipt[$receipt->id] ?? [];
+                }
+
+                foreach ($events as $event) {
+                    if (isset($numbers[$event->id])) {
+                        continue;
+                    }
+
+                    $docnum = trim((string) ($event->erp_docnum ?? ''));
+
+                    if ($docnum === '' || ! isset($numbersByDocnum[$docnum])) {
+                        continue;
+                    }
+
+                    $list = collect($numbersByDocnum[$docnum]);
+                    $ownInvoice = $event->getRelation('invoice');
+
+                    if ($ownInvoice instanceof Invoice) {
+                        $list->prepend((string) $ownInvoice->number);
+                    }
+
+                    $resolved = $list
+                        ->map(fn (string $number): string => trim($number))
+                        ->filter(fn (string $number): bool => $number !== '')
+                        ->unique()
+                        ->values();
+
+                    if ($resolved->isNotEmpty()) {
+                        $numbers[$event->id] = $resolved->implode(', ');
+                    }
+                }
+            }
+        }
+
+        foreach ($events as $event) {
+            if (isset($numbers[$event->id])) {
+                continue;
+            }
+
+            $invoice = $event->getRelation('invoice');
+
+            if ($invoice instanceof Invoice) {
+                $numbers[$event->id] = (string) $invoice->number;
+            }
+        }
+
+        return $numbers;
+    }
+
+    private static function normalizeInvoiceList(string $value): string
+    {
+        return collect(explode(',', $value))
+            ->map(fn (string $number): string => trim($number))
+            ->filter(fn (string $number): bool => $number !== '')
+            ->implode(', ');
+    }
+
+    /**
+     * @return array{
+     *     id: string,
+     *     number: int,
+     *     number_code: string,
+     *     invoice: string,
+     *     amount: float,
+     *     currency: string,
+     *     created_at: string,
+     *     created_at_value: DateTimeInterface|null,
+     *     cardcode: string,
+     *     customer: string,
+     *     seller: string,
+     *     city: string,
+     *     status: string,
+     *     method: string,
+     *     method_label: string
+     * }
+     */
+    private static function row(CollectionEvent $event, string $invoiceNumbers, mixed $city): array
+    {
+        $invoice = $event->getRelation('invoice');
+        $cardcode = (string) ($event->flash_cardcode ?? '');
+        $customer = (string) ($event->flash_customer_name ?? '');
+
+        if ($invoice instanceof Invoice) {
+            $invoiceCustomer = $invoice->getRelation('customer');
+
+            if ($invoiceCustomer instanceof Customer) {
+                $cardcode = (string) $invoiceCustomer->cardcode;
+                $customer = (string) $invoiceCustomer->name;
+            }
+        }
+
+        $createdAt = $event->created_at;
+
+        return [
+            'id' => (string) $event->id,
+            'number' => (int) ($event->number ?? 0),
+            'number_code' => (string) ($event->number_code ?? ''),
+            'invoice' => $invoiceNumbers,
+            'amount' => (float) $event->amount,
+            'currency' => (string) $event->currency,
+            'created_at' => $createdAt?->format('d/m/Y H:i') ?? '',
+            'created_at_value' => $createdAt instanceof DateTimeInterface ? $createdAt : null,
+            'cardcode' => $cardcode,
+            'customer' => $customer,
+            'seller' => (string) $event->seller->name,
+            'city' => is_string($city) ? $city : '',
+            'status' => $event->status->label(),
+            'method' => $event->payment_method->value,
+            'method_label' => $event->payment_method->label(),
+        ];
+    }
+}

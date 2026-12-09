@@ -18,6 +18,10 @@ use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Reader\Xlsx as XlsxReader;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
 
 function collectionReportScenario(): array
 {
@@ -150,6 +154,31 @@ function collectionReportFilters(array $overrides = []): array
     ], $overrides);
 }
 
+function collectionReportWorkbook(string $contents): Spreadsheet
+{
+    $path = tempnam(sys_get_temp_dir(), 'cobranzas-');
+    expect(is_string($path))->toBeTrue();
+
+    file_put_contents((string) $path, $contents);
+
+    try {
+        return (new XlsxReader)->load((string) $path);
+    } finally {
+        unlink((string) $path);
+    }
+}
+
+/**
+ * @return list<string|null>
+ */
+function collectionReportFirstColumn(Spreadsheet $workbook, string $sheet, string $range): array
+{
+    return array_map(
+        fn (array $row): ?string => $row[0],
+        $workbook->getSheetByName($sheet)?->rangeToArray($range) ?? [],
+    );
+}
+
 it('reports only accepted collections by default grouped by payment method', function () {
     $scenario = collectionReportScenario();
 
@@ -165,7 +194,7 @@ it('reports only accepted collections by default grouped by payment method', fun
         ->assertSee('100,00')
         ->assertSee('200,00')
         ->assertSee('50,00')
-        ->assertSee('Total general de pagos recibidos')
+        ->assertSee('Total general recibido')
         ->assertSee('750,00')
         ->assertSee('Cobrado por')
         ->assertSee($scenario['seller']->name)
@@ -215,7 +244,7 @@ it('does not expose another tenant collections in the PDF', function () {
     expect($response->getContent())->not->toContain('FAC-9001');
 });
 
-it('offers only the PDF download and no CSV export', function () {
+it('offers PDF and XLSX downloads and no CSV export', function () {
     $scenario = collectionReportScenario();
 
     $this->actingAs($scenario['supervisor']);
@@ -224,8 +253,11 @@ it('offers only the PDF download and no CSV export', function () {
 
     Livewire::test('pages::collection-reports')
         ->assertOk()
-        ->assertSee('Descargar PDF')
-        ->assertDontSee('Exportar CSV');
+        ->assertSee('Exportar')
+        ->assertSee('PDF')
+        ->assertSee('Excel (.xlsx)')
+        ->assertDontSee('Exportar CSV')
+        ->assertSee(route('collections.report.xlsx', ['from' => now()->toDateString(), 'to' => now()->toDateString()], false));
 });
 
 it('renders the PDF report with a single payment method column, arqueo and user identification', function () {
@@ -261,6 +293,7 @@ it('renders the PDF report with a single payment method column, arqueo and user 
         ->toContain('500,00')
         ->toContain('750,00')
         ->not->toContain('Identificador interno')
+        ->not->toContain('<td>a')
         ->not->toContain('Subtotal')
         ->not->toContain('RP-000000003');
 });
@@ -582,4 +615,204 @@ it('downloads the report as a PDF document', function () {
     );
 
     expect($response->getContent())->toStartWith('%PDF');
+});
+
+it('downloads the report as an xlsx workbook with an auditable filename', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $response = $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+    ]));
+
+    $response->assertOk();
+    $response->assertHeader(
+        'content-type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+
+    $contents = (string) $response->getContent();
+    $filename = 'cobranzas_'.now()->toDateString().'_a_'.now()->toDateString()
+        .'_'.substr(hash('sha256', $contents), 0, 16).'.xlsx';
+
+    $response->assertHeader('content-disposition', 'attachment; filename="'.$filename.'"');
+
+    expect($filename)->toMatch('/^cobranzas_\d{4}-\d{2}-\d{2}_a_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}\.xlsx$/');
+
+    $workbook = collectionReportWorkbook($contents);
+
+    expect($workbook->getSheetNames())->toBe(['Detalle', 'Resumen']);
+
+    $detail = $workbook->getSheetByName('Detalle');
+    $summary = $workbook->getSheetByName('Resumen');
+
+    expect($detail)->not->toBeNull()
+        ->and($summary)->not->toBeNull();
+
+    expect($detail?->getCell('A6')->getValue())->toBe('Identificador app')
+        ->and($detail?->getCell('B6')->getValue())->toBe('UUID interno')
+        ->and($detail?->getCell('K6')->getValue())->toBe('Fecha / hora de registro')
+        ->and(collectionReportFirstColumn($workbook, 'Resumen', 'A1:A40'))
+        ->toContain('Huella de datos (SHA-256)');
+
+    $workbook->disconnectWorksheets();
+});
+
+it('lists the xlsx detail as a flat list ordered by creation date', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['flash']->forceFill(['created_at' => now()->subMinutes(90)])->saveQuietly();
+    $scenario['foreign']->forceFill(['created_at' => now()->subMinutes(30)])->saveQuietly();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+    ]))->getContent());
+
+    expect(array_values(array_filter(collectionReportFirstColumn($workbook, 'Detalle', 'A7:A30'))))
+        ->toBe(['RP-000000004', 'RP-000000005', 'RP-000000001', 'RP-000000002']);
+
+    $workbook->disconnectWorksheets();
+});
+
+it('writes the summary totals by currency, method and city in the xlsx', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+    ]))->getContent());
+
+    $summary = $workbook->getSheetByName('Resumen');
+    expect($summary)->not->toBeNull();
+
+    $cells = array_map(
+        fn (array $row): array => array_map(fn (mixed $value): ?string => is_scalar($value) ? (string) $value : null, $row),
+        $summary?->rangeToArray('A1:D40') ?? [],
+    );
+
+    $labels = array_column($cells, 0);
+
+    $huellaRow = array_search('Huella de datos (SHA-256)', $labels, true);
+
+    expect($huellaRow)->not->toBeFalse()
+        ->and($summary?->getCell('B'.((int) $huellaRow + 1))?->getValue())->toMatch('/^[0-9a-f]{64}$/');
+
+    expect($labels)
+        ->toContain('Filtros del reporte')
+        ->toContain('Total general por moneda')
+        ->toContain('Arqueo por método de pago')
+        ->toContain('Totales por ciudad');
+
+    expect($cells)->toContain(['Moneda', 'Concepto', 'Cobros', 'Monto']);
+
+    $cityTotals = array_slice($cells, (int) array_search('Totales por ciudad', $labels, true));
+
+    expect($cityTotals)
+        ->toContain(['Ciudad', 'Moneda', 'Cobros', 'Monto'])
+        ->toContain(['La Paz', 'BOB', '1', '400.00'])
+        ->toContain(['Santa Cruz', 'BOB', '3', '350.00']);
+
+    $workbook->disconnectWorksheets();
+});
+
+it('exports the xlsx applying the report filters', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+        'city' => ['Santa Cruz'],
+        'payment_method' => [PaymentMethod::Qr->value],
+    ]))->getContent());
+
+    expect(array_values(array_filter(collectionReportFirstColumn($workbook, 'Detalle', 'A7:A30'))))
+        ->toBe(['RP-000000002']);
+
+    $workbook->disconnectWorksheets();
+});
+
+it('limits the xlsx export to the collections of the current seller', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['seller']);
+
+    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+    ]))->getContent());
+
+    $codes = array_values(array_filter(collectionReportFirstColumn($workbook, 'Detalle', 'A7:A30')));
+
+    expect($codes)->toContain('RP-000000001')
+        ->and($codes)->not->toContain('RP-000000005');
+
+    $workbook->disconnectWorksheets();
+});
+
+it('keeps user provided text out of formula cells in the xlsx detail', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['flash']->forceFill(['flash_customer_name' => '=1+1'])->saveQuietly();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+    ]))->getContent());
+
+    $detail = $workbook->getSheetByName('Detalle');
+    expect($detail)->not->toBeNull();
+
+    $rows = $detail?->rangeToArray('A7:L30') ?? [];
+    $position = array_search('RP-000000004', array_column($rows, 0), true);
+
+    expect($position)->not->toBeFalse();
+
+    $cell = $detail?->getCell('E'.((int) $position + 7));
+
+    expect($cell?->getValue())->toBe('=1+1')
+        ->and($cell?->getDataType())->toBe(DataType::TYPE_STRING);
+
+    $workbook->disconnectWorksheets();
+});
+
+it('writes amounts and dates as numeric cells in the xlsx detail', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    $workbook = collectionReportWorkbook((string) $this->get(route('collections.report.xlsx', [
+        'from' => now()->toDateString(),
+        'to' => now()->toDateString(),
+    ]))->getContent());
+
+    $detail = $workbook->getSheetByName('Detalle');
+    expect($detail)->not->toBeNull();
+
+    $rows = $detail?->rangeToArray('A7:L30') ?? [];
+    $position = array_search('RP-000000001', array_column($rows, 0), true);
+    expect($position)->not->toBeFalse();
+
+    $row = (int) $position + 7;
+
+    expect($detail?->getCell('J'.$row)->getValue())->toBe(100.0)
+        ->and($detail?->getCell('K'.$row)->getValue())->toBeFloat()
+        ->and(ExcelDate::excelToDateTimeObject((float) $detail?->getCell('K'.$row)->getValue())->format('Y-m-d'))
+        ->toBe(now()->toDateString());
+
+    $workbook->disconnectWorksheets();
+});
+
+it('redirects a guest away from the xlsx export', function () {
+    $this->get(route('collections.report.xlsx'))->assertRedirect();
 });

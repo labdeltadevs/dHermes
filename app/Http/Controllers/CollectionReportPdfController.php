@@ -2,11 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use App\Enums\CollectionStatus;
-use App\Enums\PaymentMethod;
-use App\Models\Tenant;
 use App\Models\User;
 use App\Queries\CollectionQuery;
+use App\Support\Collection\CollectionReportExportHeaders;
 use App\Support\Collection\CollectionReportFilters;
 use App\Support\Collection\CollectionReportPdfGenerator;
 use Illuminate\Http\Request;
@@ -23,38 +21,17 @@ final class CollectionReportPdfController extends Controller
         $filters = CollectionReportFilters::fromRequest($request);
         $events = app(CollectionQuery::class)->filtered($user, $filters)->get();
 
-        $tenantName = $user->currentTenantId() !== null
-            ? Tenant::query()->whereKey($user->currentTenantId())->value('name')
-            : null;
-
-        $sellerNames = $filters['seller_user_id'] === []
-            ? null
-            : User::query()
-                ->whereIn('id', $filters['seller_user_id'])
-                ->orderBy('name')
-                ->pluck('name')
-                ->implode(', ');
-
-        $statusLabel = $filters['status'] !== ''
-            ? CollectionStatus::tryFrom($filters['status'])?->label()
-            : null;
-
-        $paymentMethodLabels = collect($filters['payment_method'])
-            ->map(fn (string $method): ?string => PaymentMethod::tryFrom($method)?->label())
-            ->filter()
-            ->implode(', ');
-
-        $cityNames = $filters['city'] === [] ? null : implode(', ', $filters['city']);
+        $headers = CollectionReportExportHeaders::for($user, $filters);
 
         $pdf = app(CollectionReportPdfGenerator::class)->generate(
             $events,
             $filters,
-            is_string($tenantName) ? $tenantName : null,
-            $sellerNames === '' ? null : $sellerNames,
-            $statusLabel,
-            $paymentMethodLabels === '' ? null : $paymentMethodLabels,
-            (string) $user->name,
-            $cityNames,
+            $headers['tenantName'],
+            $headers['sellerNames'],
+            $headers['statusLabel'],
+            $headers['paymentMethodLabels'],
+            $headers['generatedByName'],
+            $headers['cityNames'],
         );
 
         $filename = 'cobranzas_'.$filters['from'].'_a_'.$filters['to'].'.pdf';

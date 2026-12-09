@@ -397,7 +397,7 @@
                     <tr class="{{ $loop->even ? 'alt' : '' }}">
                         <td class="invoices">{{ $row['number_code'] !== '' ? $row['number_code'] : '—' }}</td>
                         <td class="invoices">{{ $row['invoice'] !== '' ? $row['invoice'] : '—' }}</td>
-                        <td>a
+                        <td>
                             @if ($row['customer'] !== '')
                                 @if ($row['cardcode'] !== '')
                                     <span class="invoices">({{ $row['cardcode'] }})</span>
