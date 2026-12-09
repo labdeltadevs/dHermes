@@ -91,11 +91,11 @@ Identidad global de acceso. No contiene `password`; usa `password_hash`.
 | `tenant_id` | `UUID` FK `tenants` | No | — |
 | `user_id` | `UUID` FK `users` | No | — |
 | `role` | `admin`, `supervisor`, `seller`, `collector` | No | — |
-| `city` | `VARCHAR(120)` | Sí | `'La Paz'` |
+| `city` | `VARCHAR(120)` | Sí | — |
 | `sales_rep_id` | `UUID` FK `sales_reps` | Sí | — |
 | `active` | `BOOLEAN` | No | `true` |
 
-Restricción única `(tenant_id, user_id)`. Solo `seller` requiere `sales_rep_id`; `collector` se identifica con `user_id`. `city` agrupa vendedores y cobradores y se usa como filtro de reportes.
+Restricción única `(tenant_id, user_id)`. Solo `seller` requiere `sales_rep_id`; `collector` se identifica con `user_id`. `city` es un atributo de la membresía: agrupa usuarios y se usa como filtro de reportes de cobranza.
 
 ### 4.4 `sales_reps`
 

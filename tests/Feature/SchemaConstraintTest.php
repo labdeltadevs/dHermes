@@ -20,7 +20,7 @@ it('rejects documents that reference a customer from another tenant', function (
     ]))->toThrow(QueryException::class);
 });
 
-it('defaults the tenant membership city to La Paz', function () {
+it('defaults the tenant membership city to null', function () {
     $tenant = tenantContext();
     $user = User::factory()->create();
 
@@ -31,7 +31,7 @@ it('defaults the tenant membership city to La Paz', function () {
         'active' => true,
     ]);
 
-    expect($membership->fresh()?->city)->toBe('La Paz');
+    expect($membership->fresh()?->city)->toBeNull();
 });
 
 it('rejects duplicate tenant codes', function () {

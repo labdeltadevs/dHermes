@@ -9,6 +9,7 @@ use App\Models\Invoice;
 use App\Models\Receipt;
 use App\Models\ReceiptApplication;
 use App\Models\SalesRep;
+use App\Models\TenantUser;
 use App\Models\User;
 use App\Queries\CollectionQuery;
 use App\Support\Collection\CollectionReportFilters;
@@ -382,6 +383,22 @@ it('filters the report by city', function () {
         ->assertSee('FAC-9002')
         ->set('city', [])
         ->assertSee('FAC-9002');
+});
+
+it('finds historical collections by city after the seller changes role', function () {
+    $scenario = collectionReportScenario();
+
+    TenantUser::query()
+        ->where('tenant_id', $scenario['tenant']->id)
+        ->where('user_id', $scenario['seller']->id)
+        ->update(['role' => TenantRole::Admin->value]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->set('city', ['Santa Cruz'])
+        ->assertSee('FAC-9001')
+        ->assertDontSee('FAC-9002');
 });
 
 it('shows the totals by city in the report', function () {

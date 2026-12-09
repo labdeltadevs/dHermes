@@ -33,7 +33,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
 
     public string $role = 'seller';
 
-    public ?string $city = 'La Paz';
+    public ?string $city = null;
 
     public ?string $salesRepId = null;
 
@@ -126,8 +126,7 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
         ]);
 
         $salesRepId = $this->role === TenantRole::Seller->value ? $this->salesRepId : null;
-        $isSellerOrCollector = in_array($this->role, [TenantRole::Seller->value, TenantRole::Collector->value], true);
-        $city = $isSellerOrCollector ? $this->normalizeCity($this->city) : null;
+        $city = $this->normalizeCity($this->city);
 
         if ($this->editingUserId === null) {
             $this->createUser($tenantId, $salesRepId, $city);
@@ -242,7 +241,6 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
     private function cities(): \Illuminate\Support\Collection
     {
         return TenantUser::query()
-            ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
             ->whereNotNull('city')
             ->where('city', '<>', '')
             ->distinct()
@@ -259,7 +257,6 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
     {
         return TenantUser::query()
             ->where('tenant_id', $tenantId)
-            ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
             ->select('city')
             ->selectRaw('count(*) as members')
             ->groupBy('city')
@@ -396,7 +393,6 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
     {
         $this->reset('showForm', 'editingUserId', 'name', 'email', 'role', 'city', 'salesRepId', 'active', 'password');
         $this->role = TenantRole::Seller->value;
-        $this->city = 'La Paz';
         $this->active = true;
         $this->resetValidation();
     }
@@ -435,8 +431,8 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
                 <select id="users-city-filter" wire:model.live="cityFilter"
                     class="select">
                     <option value="">Todas las ciudades</option>
-                    @foreach ($cities as $city)
-                        <option value="{{ $city }}">{{ $city }}</option>
+                    @foreach ($cities as $cityOption)
+                        <option value="{{ $cityOption }}">{{ $cityOption }}</option>
                     @endforeach
                     <option value="__none">Sin ciudad</option>
                 </select>
@@ -473,108 +469,142 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
     @endif
 
     @if ($showForm)
-        <section class="card p-5 sm:p-6">
-            <div class="flex items-start justify-between gap-4">
-                <div>
-                    <h2 class="text-base font-semibold text-ink">{{ $editingUserId ? 'Editar usuario' : 'Nuevo usuario' }}</h2>
-                    <p class="mt-1 text-sm text-muted">La contraseña es temporal y el usuario puede cambiarla después.</p>
-                </div>
-                <button type="button" wire:click="cancel" class="text-sm font-medium text-muted hover:text-ink">Cancelar</button>
-            </div>
-
-            <form wire:submit="save" class="mt-6 space-y-5">
-                <div class="grid gap-5 sm:grid-cols-2">
-                    <div>
-                        <label for="user-name" class="label">Nombre</label>
-                        <input id="user-name" type="text" wire:model="name" required
-                            class="input">
-                        @error('name')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <div>
-                        <label for="user-email" class="label">Correo electrónico</label>
-                        <input id="user-email" type="email" wire:model="email" required
-                            class="input">
-                        @error('email')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <div>
-                        <label for="user-role" class="label">Rol</label>
-                        <select id="user-role" wire:model.live="role"
-                            class="input">
-                            @foreach ($roles as $tenantRole)
-                                <option value="{{ $tenantRole->value }}">{{ $tenantRole->label() }}</option>
-                            @endforeach
-                        </select>
-                        @error('role')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <div>
-                        <label for="user-password" class="label">
-                            {{ $editingUserId ? 'Nueva contraseña (opcional)' : 'Contraseña temporal' }}
-                        </label>
-                        <input id="user-password" type="password" wire:model="password" autocomplete="new-password"
-                            class="input">
-                        @error('password')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    @if ($role === \App\Enums\TenantRole::Seller->value)
+        <div
+            class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-form-title"
+            wire:click.self="cancel"
+            wire:keydown.escape.window="cancel"
+            x-data
+            x-init="$nextTick(() => $el.querySelector('[data-autofocus]')?.focus())"
+        >
+            <form wire:submit="save"
+                class="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-line bg-surface shadow-pop sm:rounded-3xl">
+                <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
+                    <div class="flex items-start gap-3">
+                        <span class="mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700">
+                            <svg class="size-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.5 20.25a7.5 7.5 0 0 1 15 0" />
+                            </svg>
+                        </span>
                         <div>
-                            <label for="user-sales-rep" class="label">Vendedor asignado</label>
-                            <select id="user-sales-rep" wire:model="salesRepId"
+                            <h2 id="user-form-title" class="text-lg font-semibold text-ink">
+                                {{ $editingUserId ? 'Editar usuario' : 'Nuevo usuario' }}
+                            </h2>
+                            <p class="mt-1 text-sm text-muted">
+                                {{ $editingUserId ? 'Actualiza los datos, el rol y la ciudad del usuario.' : 'Crea una cuenta y asígnala a una ciudad.' }}
+                            </p>
+                        </div>
+                    </div>
+
+                    <button type="button" wire:click="cancel"
+                        class="text-sm font-medium text-muted transition hover:text-ink">
+                        Cerrar
+                    </button>
+                </header>
+
+                <div class="overflow-y-auto p-5 sm:p-6">
+                    <div class="grid gap-5 sm:grid-cols-2">
+                        <div>
+                            <label for="user-name" class="label">Nombre</label>
+                            <input id="user-name" type="text" wire:model="name" required data-autofocus
                                 class="input">
-                                <option value="">Selecciona un vendedor</option>
-                                @foreach ($salesReps as $salesRep)
-                                    <option value="{{ $salesRep->id }}">{{ $salesRep->name }}</option>
-                                @endforeach
-                            </select>
-                            @error('salesRepId')
+                            @error('name')
                                 <p class="field-error">{{ $message }}</p>
                             @enderror
                         </div>
-                    @endif
 
-                    @if (in_array($role, [\App\Enums\TenantRole::Seller->value, \App\Enums\TenantRole::Collector->value], true))
+                        <div>
+                            <label for="user-email" class="label">Correo electrónico</label>
+                            <input id="user-email" type="email" wire:model="email" required
+                                class="input">
+                            @error('email')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div>
+                            <label for="user-role" class="label">Rol</label>
+                            <select id="user-role" wire:model.live="role"
+                                class="input">
+                                @foreach ($roles as $tenantRole)
+                                    <option value="{{ $tenantRole->value }}">{{ $tenantRole->label() }}</option>
+                                @endforeach
+                            </select>
+                            @error('role')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
                         <div>
                             <label for="user-city" class="label">Ciudad</label>
                             <input id="user-city" type="text" wire:model="city" list="user-city-options"
                                 maxlength="120" placeholder="Ej. Santa Cruz de la Sierra"
                                 class="input">
                             <datalist id="user-city-options">
-                                @foreach ($cities as $city)
-                                    <option value="{{ $city }}"></option>
+                                @foreach ($cities as $cityOption)
+                                    <option value="{{ $cityOption }}"></option>
                                 @endforeach
                             </datalist>
                             @error('city')
                                 <p class="field-error">{{ $message }}</p>
                             @enderror
                         </div>
-                    @endif
 
-                    <label class="flex items-center gap-2 self-end pb-2 label">
-                        <input type="checkbox" wire:model="active" class="size-4 rounded border-line text-brand-700 focus:ring-brand-500">
-                        Usuario activo
-                    </label>
+                        @if ($role === \App\Enums\TenantRole::Seller->value)
+                            <div>
+                                <label for="user-sales-rep" class="label">Vendedor asignado</label>
+                                <select id="user-sales-rep" wire:model="salesRepId"
+                                    class="input">
+                                    <option value="">Selecciona un vendedor</option>
+                                    @foreach ($salesReps as $salesRep)
+                                        <option value="{{ $salesRep->id }}">{{ $salesRep->name }}</option>
+                                    @endforeach
+                                </select>
+                                @error('salesRepId')
+                                    <p class="field-error">{{ $message }}</p>
+                                @enderror
+                            </div>
+                        @endif
+
+                        <div>
+                            <label for="user-password" class="label">
+                                {{ $editingUserId ? 'Nueva contraseña (opcional)' : 'Contraseña temporal' }}
+                            </label>
+                            <input id="user-password" type="password" wire:model="password" autocomplete="new-password"
+                                class="input">
+                            @error('password')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <label class="flex items-center gap-2 self-end pb-2 label">
+                            <input type="checkbox" wire:model="active" class="size-4 rounded border-line text-brand-700 focus:ring-brand-500">
+                            Usuario activo
+                        </label>
+                    </div>
+
+                    @error('status')
+                        <p class="mt-4 text-sm text-rose-600">{{ $message }}</p>
+                    @enderror
                 </div>
 
-                @error('status')
-                    <p class="text-sm text-rose-600">{{ $message }}</p>
-                @enderror
+                <footer class="flex flex-col-reverse gap-2 border-t border-line bg-canvas/60 px-5 py-4 sm:flex-row sm:justify-end sm:px-6">
+                    <button type="button" wire:click="cancel" class="btn btn-outline">
+                        Cancelar
+                    </button>
 
-                <button type="submit" wire:loading.attr="disabled"
-                    class="btn btn-dark w-full sm:w-auto">
-                    {{ $editingUserId ? 'Guardar cambios' : 'Crear usuario' }}
-                </button>
+                    <button type="submit" wire:loading.attr="disabled" wire:target="save"
+                        class="btn btn-primary">
+                        <span wire:loading.remove wire:target="save">
+                            {{ $editingUserId ? 'Guardar cambios' : 'Crear usuario' }}
+                        </span>
+                        <span wire:loading wire:target="save">Guardando...</span>
+                    </button>
+                </footer>
             </form>
-        </section>
+        </div>
     @endif
 
     @php

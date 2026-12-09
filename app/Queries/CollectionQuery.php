@@ -88,7 +88,6 @@ final class CollectionQuery
 
         if ($isApprover && $cities !== []) {
             $usersInCities = TenantUser::query()
-                ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
                 ->whereIn('city', $cities)
                 ->pluck('user_id')
                 ->all();

@@ -137,7 +137,6 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                     ->all()
                 : [],
             'cityOptions' => TenantUser::query()
-                ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
                 ->whereNotNull('city')
                 ->where('city', '<>', '')
                 ->distinct()
