@@ -77,9 +77,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
         $export = app(RequestExport::class)->handle($user, $exportType, $this->filters());
 
-        $this->exportNotice = $export->status->isActive()
-            ? 'Exportación en cola. Te avisaremos por la campanita cuando esté lista.'
-            : 'Ya tienes una exportación con estos filtros en curso.';
+        $this->exportNotice = $export->status->isActive() ? 'Exportación en cola. Te avisaremos por la campanita cuando esté lista.' : 'Ya tienes una exportación con estos filtros en curso.';
 
         $this->dispatch('exports.requested');
     }
@@ -238,7 +236,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         '[scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/20 hover:[&::-webkit-scrollbar-thumb]:bg-white/35';
 @endphp
 
-<div class="space-y-5 sm:space-y-6">
+<div class="space-y-2 sm:space-y-4">
     {{-- Encabezado --}}
     <section class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div class="min-w-0">
@@ -261,6 +259,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         </div>
 
         <div class="flex shrink-0 flex-wrap items-center gap-2">
+
+            <livewire:export-status />
+
             <button type="button" wire:click="clearFilters" class="btn btn-outline">
                 Limpiar filtros
             </button>
@@ -287,9 +288,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                         Se generan en segundo plano y te avisamos al terminar
                     </p>
 
-                    <button type="button" wire:click="requestExport('{{ \App\Enums\ExportType::CollectionReportPdf->value }}')"
-                        x-on:click="exportOpen = false" wire:loading.attr="disabled"
-                        wire:target="requestExport"
+                    <button type="button"
+                        wire:click="requestExport('{{ \App\Enums\ExportType::CollectionReportPdf->value }}')"
+                        x-on:click="exportOpen = false" wire:loading.attr="disabled" wire:target="requestExport"
                         class="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink transition hover:bg-brand-50 hover:text-brand-800 disabled:opacity-60">
                         <svg class="mt-0.5 h-4 w-4 shrink-0 text-brand-600" fill="none" stroke="currentColor"
                             stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
@@ -302,9 +303,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                         </span>
                     </button>
 
-                    <button type="button" wire:click="requestExport('{{ \App\Enums\ExportType::CollectionReportXlsx->value }}')"
-                        x-on:click="exportOpen = false" wire:loading.attr="disabled"
-                        wire:target="requestExport"
+                    <button type="button"
+                        wire:click="requestExport('{{ \App\Enums\ExportType::CollectionReportXlsx->value }}')"
+                        x-on:click="exportOpen = false" wire:loading.attr="disabled" wire:target="requestExport"
                         class="mt-1 flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink transition hover:bg-brand-50 hover:text-brand-800 disabled:opacity-60">
                         <svg class="mt-0.5 h-4 w-4 shrink-0 text-brand-600" fill="none" stroke="currentColor"
                             stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
@@ -338,8 +339,6 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             </button>
         </div>
     @endif
-
-    <livewire:export-status />
 
     {{-- Panel de filtros --}}
     <section class="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
@@ -390,11 +389,12 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 <x-multi-select id="report-seller" label="Vendedor" property="sellerId" :options="$sellers"
                     :selected="$sellerId" />
 
-                <x-multi-select id="report-city" label="Ciudad" property="city" :options="$cityOptions" :selected="$city" />
+                <x-multi-select id="report-city" label="Ciudad" property="city" :options="$cityOptions"
+                    :selected="$city" />
             @endif
 
-            <x-multi-select id="report-currency" label="Moneda" property="currency" :options="$currencies" :selected="$currency"
-                placeholder="Todas" />
+            <x-multi-select id="report-currency" label="Moneda" property="currency" :options="$currencies"
+                :selected="$currency" placeholder="Todas" />
         </div>
     </section>
 
