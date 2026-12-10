@@ -34,7 +34,7 @@ new class extends Component {
     $failedCount = $recentCollection->filter(fn($export) => $export->status === ExportStatus::Failed)->count();
 @endphp
 
-<div @if ($hasActive) wire:poll.10s @endif>
+<div @if ($hasActive) wire:poll.5s @endif>
     @if ($recent !== [])
         <div class="relative inline-block" x-data="{ open: false }" x-on:click.outside="open = false"
             x-on:keydown.escape.window="open = false">

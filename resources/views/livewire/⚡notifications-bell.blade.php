@@ -72,7 +72,7 @@ new class extends Component {
 };
 ?>
 
-<div class="relative" wire:poll.30s x-data="{ bellOpen: false }" x-on:click.outside="bellOpen = false"
+<div class="relative" wire:poll.5s x-data="{ bellOpen: false }" x-on:click.outside="bellOpen = false"
     x-on:keydown.escape.window="bellOpen = false">
     <button type="button" x-on:click="bellOpen = !bellOpen" :aria-expanded="bellOpen" aria-haspopup="dialog"
         aria-label="{{ $unread > 0 ? 'Notificaciones, ' . $unread . ' sin leer' : 'Notificaciones' }}"

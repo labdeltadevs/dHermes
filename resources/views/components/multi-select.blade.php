@@ -18,7 +18,8 @@
     };
 @endphp
 
-<div class="relative" x-data="{ open: false }" x-on:click.outside="open = false">
+<div class="relative" x-data="{ open: false }" x-on:click.outside="open = false"
+    x-on:keydown.escape.window="open = false">
     <label for="{{ $id }}" class="label">{{ $label }}</label>
 
     <button type="button" id="{{ $id }}" x-on:click="open = ! open" :aria-expanded="open" aria-haspopup="true"
@@ -39,7 +40,7 @@
 
         <div class="my-1 h-px bg-line"></div>
 
-        <div class="max-h-64 space-y-0.5 overflow-y-auto">
+        <div class="max-h-64 space-y-0.5 overflow-y-auto overscroll-contain">
             @foreach ($options as $option)
                 <label wire:key="{{ $id }}-{{ $option['value'] }}"
                     class="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-ink-soft transition hover:bg-brand-50">

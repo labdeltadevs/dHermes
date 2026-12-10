@@ -306,7 +306,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 Limpiar filtros
             </button>
 
-            <div class="relative" x-data="{ exportOpen: false }" x-on:click.outside="exportOpen = false"
+            <div class="relative ml-auto sm:ml-0" x-data="{ exportOpen: false }" x-on:click.outside="exportOpen = false"
                 x-on:keydown.escape.window="exportOpen = false">
                 <button type="button" x-on:click="exportOpen = ! exportOpen" :aria-expanded="exportOpen"
                     aria-haspopup="true" class="btn btn-primary">
@@ -323,7 +323,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 </button>
 
                 <div x-show="exportOpen" x-cloak x-transition.origin.top.right
-                    class="absolute right-0 z-40 mt-2 w-64 origin-top-right rounded-2xl border border-line bg-surface p-2 shadow-pop">
+                    class="absolute right-0 z-40 mt-2 w-[min(16rem,calc(100vw-2rem))] origin-top-right rounded-2xl border border-line bg-surface p-2 shadow-pop">
                     <p class="px-3 pb-1 pt-1.5 text-xs font-medium text-muted">
                         Se generan en segundo plano y te avisamos al terminar
                     </p>
@@ -381,9 +381,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     @endif
 
     {{-- Panel de filtros --}}
-    <section class="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+    <section class="rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
         <div
-            class="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] bg-[#FAFAF8] px-4 py-3 sm:px-5">
+            class="flex flex-wrap items-center justify-between gap-2 rounded-t-[15px] border-b border-black/[0.06] bg-[#FAFAF8] px-4 py-3 sm:px-5">
             <span class="text-xs font-semibold uppercase tracking-[0.08em] text-black/50">
                 Filtros del reporte
             </span>
