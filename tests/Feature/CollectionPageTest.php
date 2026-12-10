@@ -474,6 +474,25 @@ it('previews an attached proof in a modal and closes it', function () {
         ->assertSet('proofIsImage', false);
 });
 
+it('previews an image proof even when its stored mime type is octet-stream', function () {
+    $scenario = collectionPageScenario();
+    $scenario['eventOne']->forceFill([
+        'proof_disk' => 'local',
+        'proof_path' => 'collection-proofs/abc123.jpg',
+        'proof_original_name' => 'foto.jpg',
+        'proof_mime_type' => 'application/octet-stream',
+    ])->save();
+
+    $this->actingAs($scenario['sellerOne']);
+
+    Livewire::test('pages::collections')
+        ->call('openProof', $scenario['eventOne']->id)
+        ->assertSet('proofIsImage', true)
+        ->assertSet('proofUrl', route('collections.proof', $scenario['eventOne']->id))
+        ->assertSee('Comprobante adjunto')
+        ->assertDontSee('no se puede previsualizar');
+});
+
 it('offers to open a non-image proof in a new tab instead of previewing it', function () {
     $scenario = collectionPageScenario();
     $scenario['eventOne']->forceFill([

@@ -164,6 +164,7 @@ it('stores the proof file on the private disk and keeps its metadata', function 
     expect($event->proof_path)->not->toBeNull()
         ->and($event->proof_disk)->toBe('local')
         ->and($event->proof_original_name)->toBe('comprobante.jpg')
+        ->and($event->proof_mime_type)->toBe('image/jpeg')
         ->and($event->proof_size)->not->toBeNull();
 
     Storage::disk('local')->assertExists($event->proof_path);
@@ -253,6 +254,39 @@ it('returns not found when the collection has no proof attached', function () {
     );
 
     $this->get(route('collections.proof', $event->id))->assertNotFound();
+});
+
+it('detects an image proof from its extension even when the client sent octet-stream', function () {
+    $jpg = (new CollectionEvent)->forceFill([
+        'proof_path' => 'collection-proofs/tenant/event/foto.jpg',
+        'proof_mime_type' => 'application/octet-stream',
+    ]);
+
+    $png = (new CollectionEvent)->forceFill([
+        'proof_path' => 'collection-proofs/tenant/event/captura.png',
+        'proof_mime_type' => 'application/octet-stream',
+    ]);
+
+    $pdf = (new CollectionEvent)->forceFill([
+        'proof_path' => 'collection-proofs/tenant/event/comprobante.pdf',
+        'proof_mime_type' => 'application/octet-stream',
+    ]);
+
+    $byMime = (new CollectionEvent)->forceFill([
+        'proof_path' => 'collection-proofs/tenant/event/archivo',
+        'proof_mime_type' => 'image/webp',
+    ]);
+
+    $withoutProof = (new CollectionEvent)->forceFill([
+        'proof_path' => null,
+        'proof_mime_type' => 'image/jpeg',
+    ]);
+
+    expect($jpg->proofIsImage())->toBeTrue()
+        ->and($png->proofIsImage())->toBeTrue()
+        ->and($pdf->proofIsImage())->toBeFalse()
+        ->and($byMime->proofIsImage())->toBeTrue()
+        ->and($withoutProof->proofIsImage())->toBeFalse();
 });
 
 it('requires the confirmation before registering a collection', function () {

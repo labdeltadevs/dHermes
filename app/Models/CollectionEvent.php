@@ -285,4 +285,24 @@ class CollectionEvent extends Model implements Verifiable
     {
         return 'Registro de cobranza';
     }
+
+    /**
+     * ¿El comprobante adjunto es una imagen previsualizable? El MIME guardado
+     * viene del cliente y en móviles suele ser application/octet-stream, así
+     * que la extensión del archivo es el respaldo (siempre presente en el path).
+     */
+    public function proofIsImage(): bool
+    {
+        if ($this->proof_path === null) {
+            return false;
+        }
+
+        if (is_string($this->proof_mime_type) && str_starts_with($this->proof_mime_type, 'image/')) {
+            return true;
+        }
+
+        $extension = strtolower(pathinfo($this->proof_path, PATHINFO_EXTENSION));
+
+        return in_array($extension, ['jpg', 'jpeg', 'png', 'webp', 'gif'], true);
+    }
 }

@@ -274,23 +274,12 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 
         $this->proofEventId = $event->id;
         $this->proofUrl = route('collections.proof', $event->id);
-        $this->proofIsImage = $this->isImageProof($event->proof_mime_type, $event->proof_path);
+        $this->proofIsImage = $event->proofIsImage();
     }
 
     public function closeProof(): void
     {
         $this->reset(['proofEventId', 'proofUrl', 'proofIsImage']);
-    }
-
-    private function isImageProof(?string $mimeType, ?string $path): bool
-    {
-        if (is_string($mimeType) && $mimeType !== '') {
-            return str_starts_with($mimeType, 'image/');
-        }
-
-        $extension = strtolower(pathinfo((string) $path, PATHINFO_EXTENSION));
-
-        return in_array($extension, ['jpg', 'jpeg', 'png', 'webp', 'gif'], true);
     }
 
     public function render()

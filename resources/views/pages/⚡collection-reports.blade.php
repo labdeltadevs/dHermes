@@ -40,6 +40,12 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
     public string $exportNotice = '';
 
+    public string $proofEventId = '';
+
+    public string $proofUrl = '';
+
+    public bool $proofIsImage = false;
+
     public function mount(): void
     {
         Gate::authorize('viewAny', CollectionEvent::class);
@@ -120,6 +126,26 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
             $this->addError('payment_method', $exception->errors()['payment_method'][0] ?? 'No se pudo actualizar el método de pago.');
         }
+    }
+
+    public function openProof(string $eventId): void
+    {
+        $user = auth()->user();
+
+        abort_unless($user instanceof User, 403);
+
+        $event = app(CollectionQuery::class)->for($user)->findOrFail($eventId);
+
+        abort_if($event->proof_path === null, 404);
+
+        $this->proofEventId = $event->id;
+        $this->proofUrl = route('collections.proof', $event->id);
+        $this->proofIsImage = $event->proofIsImage();
+    }
+
+    public function closeProof(): void
+    {
+        $this->reset(['proofEventId', 'proofUrl', 'proofIsImage']);
     }
 
     public function render()
@@ -630,7 +656,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                     <div class="min-h-0 overflow-hidden">
                         {{-- Contenedor con altura fija y scroll vertical + horizontal --}}
                         <div class="max-h-[460px] overflow-auto {{ $scrollClasses }}">
-                            <table class="w-full min-w-[1180px] border-separate border-spacing-0 text-[13px] leading-5">
+                            <table class="w-full min-w-[1260px] border-separate border-spacing-0 text-[13px] leading-5">
                                 <thead>
                                     <tr class="text-left">
                                         <th
@@ -664,6 +690,10 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                         <th
                                             class="sticky top-0 z-20 whitespace-nowrap border-b border-black/[0.07] bg-[#FAFAF8] px-4 py-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/50">
                                             Método de pago
+                                        </th>
+                                        <th
+                                            class="sticky top-0 z-20 whitespace-nowrap border-b border-black/[0.07] bg-[#FAFAF8] px-4 py-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/50">
+                                            Adjunto
                                         </th>
                                         <th
                                             class="sticky top-0 z-20 whitespace-nowrap border-b border-black/[0.07] bg-[#FAFAF8] px-4 py-3 pr-5 text-right text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/50">
@@ -781,6 +811,25 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                                 @endif
                                             </td>
 
+                                            {{-- Adjunto --}}
+                                            <td
+                                                class="whitespace-nowrap border-b border-black/[0.05] px-4 py-3 align-middle">
+                                                @if ($event->proof_path)
+                                                    <button type="button" wire:click="openProof('{{ $event->id }}')"
+                                                        title="{{ $event->proof_original_name ?? 'Ver comprobante adjunto' }}"
+                                                        class="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white px-2 py-1 text-[11px] font-semibold text-brand-700 transition hover:border-brand-200 hover:bg-brand-50 hover:text-brand-800">
+                                                        <svg class="size-3.5" fill="none" stroke="currentColor"
+                                                            stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                                                            <path stroke-linecap="round" stroke-linejoin="round"
+                                                                d="m18.375 12.739-7.693 7.693a4.5 4.5 0 0 1-6.364-6.364l10.94-10.94A3 3 0 1 1 19.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 0 0 2.122 2.122l7.81-7.81a1.5 1.5 0 0 0-2.122-2.122Z" />
+                                                        </svg>
+                                                        Ver adjunto
+                                                    </button>
+                                                @else
+                                                    <span class="text-muted">—</span>
+                                                @endif
+                                            </td>
+
                                             {{-- Estado --}}
                                             <td
                                                 class="whitespace-nowrap border-b border-black/[0.05] px-4 py-3 pr-5 text-right align-middle">
@@ -824,4 +873,46 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             </div>
         @endforelse
     </div>
+
+    @if ($proofEventId !== '' && $proofUrl !== '')
+        <div
+            class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="proof-preview-title"
+            wire:click.self="closeProof"
+            wire:keydown.escape.window="closeProof"
+        >
+            <section
+                class="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-line bg-surface shadow-pop sm:rounded-3xl">
+                <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
+                    <div>
+                        <h2 id="proof-preview-title" class="text-lg font-semibold text-ink">Comprobante adjunto</h2>
+                        <p class="mt-1 text-sm text-muted">Vista previa del archivo registrado con este cobro.</p>
+                    </div>
+
+                    <button type="button" wire:click="closeProof"
+                        class="text-sm font-medium text-muted transition hover:text-ink">
+                        Cerrar
+                    </button>
+                </header>
+
+                <div class="overflow-y-auto bg-[#0B0B0C]/[0.03] p-5 sm:p-6">
+                    @if ($proofIsImage)
+                        <img src="{{ $proofUrl }}" alt="Comprobante adjunto"
+                            class="mx-auto max-h-[70dvh] w-auto max-w-full rounded-xl border border-line bg-white object-contain shadow-sm">
+                    @else
+                        <div class="rounded-xl border border-line bg-surface p-6 text-center">
+                            <p class="text-sm font-medium text-ink">Este archivo no se puede previsualizar aquí.</p>
+                            <p class="mt-1 text-sm text-muted">Abre el archivo en una pestaña nueva para revisarlo.</p>
+                            <a href="{{ $proofUrl }}" target="_blank" rel="noopener"
+                                class="mt-4 inline-flex items-center justify-center gap-2 btn btn-dark">
+                                Abrir archivo
+                            </a>
+                        </div>
+                    @endif
+                </div>
+            </section>
+        </div>
+    @endif
 </div>

@@ -41,6 +41,16 @@ class ExportPolicy
             && $this->hasPermission($user, $export, Permission::CollectionsView);
     }
 
+    /**
+     * Borrar en lote las exportaciones propias terminadas o fallidas desde el
+     * popover o la página de exportaciones. Solo quien puede ver exportaciones
+     * en la empresa activa.
+     */
+    public function deleteAny(User $user): bool
+    {
+        return $this->hasCurrentPermission($user, Permission::CollectionsView);
+    }
+
     public function delete(User $user, Export $export): bool
     {
         return false;

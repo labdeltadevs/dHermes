@@ -32,7 +32,7 @@ final class CollectionProofStorage
             'proof_disk' => self::DISK,
             'proof_path' => $path,
             'proof_original_name' => $file->getClientOriginalName(),
-            'proof_mime_type' => $file->getClientMimeType(),
+            'proof_mime_type' => $file->getMimeType() ?? $file->getClientMimeType(),
             'proof_size' => $file->getSize(),
         ])->save();
 

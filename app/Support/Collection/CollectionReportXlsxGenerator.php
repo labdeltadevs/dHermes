@@ -14,13 +14,15 @@ use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Color;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
+use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use RuntimeException;
 
 /**
  * Exportador XLSX del reporte de cobranzas: hoja Detalle (lista plana ordenada
- * por fecha de registro) y hoja Resumen (totales, arqueo y ciudades).
+ * por fecha de registro), hoja Resumen (totales, arqueo y ciudades) y hoja
+ * Arqueo (entrega por cobrador, para marcar «Recibido» y firmar a bolígrafo).
  */
 final class CollectionReportXlsxGenerator
 {
@@ -88,6 +90,10 @@ final class CollectionReportXlsxGenerator
         $summary = $spreadsheet->createSheet();
         $summary->setTitle('Resumen');
         $this->writeSummary($summary, $data, $filters, $headers, $reportCode, $generatedAt, $checksum);
+
+        $delivery = $spreadsheet->createSheet();
+        $delivery->setTitle('Arqueo');
+        $this->writeDeliverySheet($delivery, $data, $filters, $headers, $reportCode, $generatedAt);
 
         $spreadsheet->setActiveSheetIndex(0);
 
@@ -317,6 +323,123 @@ final class CollectionReportXlsxGenerator
         $sheet->getStyle('B'.$row)->getAlignment()->setWrapText(true);
 
         $sheet->getPageSetup()->setFitToWidth(1)->setFitToHeight(0);
+    }
+
+    /**
+     * Hoja «Arqueo»: un bloque por cobrador con una fila por método de pago y
+     * moneda. El nombre del cobrador y el recuadro de firma se combinan sobre
+     * todo el bloque; «Recibido» queda vacío para marcarlo a bolígrafo.
+     *
+     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}  $headers
+     */
+    private function writeDeliverySheet(
+        Worksheet $sheet,
+        CollectionReportData $data,
+        array $filters,
+        array $headers,
+        string $reportCode,
+        Carbon $generatedAt,
+    ): void {
+        $this->documentTitle($sheet, 'Reporte de cobranzas · Arqueo', $filters, $headers, $reportCode, $generatedAt, 5);
+
+        foreach (['A' => 26, 'B' => 24, 'C' => 18, 'D' => 11, 'E' => 34] as $column => $width) {
+            $sheet->getColumnDimension($column)->setWidth($width);
+        }
+
+        $row = $this->sectionTitle($sheet, 5, 'Entrega por cobrador', 5);
+        $row = $this->tableHeader($sheet, $row, ['Cobrador', 'Método de pago', 'Monto', 'Recibido', 'Firma']);
+
+        $blocks = $data->deliveryBlocks();
+
+        if ($blocks->isEmpty()) {
+            $sheet->setCellValueExplicit('A'.$row, 'Sin cobros para este periodo y filtros.', DataType::TYPE_STRING);
+            $sheet->mergeCells('A'.$row.':E'.$row);
+            $sheet->getStyle('A'.$row)->getFont()
+                ->setName(self::FONT)
+                ->setSize(10)
+                ->setColor(new Color(self::FAINT));
+            $sheet->getStyle('A'.$row)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        } else {
+            $firstRow = $row;
+
+            foreach ($blocks as $block) {
+                $startRow = $row;
+
+                foreach ($block['methods'] as $method) {
+                    $this->text($sheet, 'B'.$row, $method['label']);
+                    $this->number($sheet, 'C'.$row, $method['total'], '#,##0.00" '.$method['currency'].'"');
+                    $sheet->getRowDimension($row)->setRowHeight(26);
+                    $row++;
+                }
+
+                $endRow = $row - 1;
+
+                $this->text($sheet, 'A'.$startRow, $block['seller']);
+
+                if ($endRow > $startRow) {
+                    $sheet->mergeCells('A'.$startRow.':A'.$endRow);
+                    $sheet->mergeCells('E'.$startRow.':E'.$endRow);
+                }
+
+                $sheet->getStyle('A'.$startRow)->getAlignment()
+                    ->setHorizontal(Alignment::HORIZONTAL_LEFT)
+                    ->setVertical(Alignment::VERTICAL_CENTER)
+                    ->setWrapText(true);
+                $sheet->getStyle('E'.$startRow)->getAlignment()
+                    ->setVertical(Alignment::VERTICAL_CENTER);
+                $sheet->getStyle('B'.$startRow.':B'.$endRow)->getAlignment()
+                    ->setVertical(Alignment::VERTICAL_CENTER);
+                $sheet->getStyle('D'.$startRow.':D'.$endRow)->getAlignment()
+                    ->setHorizontal(Alignment::HORIZONTAL_CENTER)
+                    ->setVertical(Alignment::VERTICAL_CENTER);
+
+                $this->deliveryBlockBorders($sheet, $startRow, $endRow);
+            }
+
+            $lastRow = $row - 1;
+
+            $sheet->getStyle('A'.$firstRow.':E'.$lastRow)->applyFromArray([
+                'font' => ['name' => self::FONT, 'size' => 10, 'color' => ['rgb' => self::INK]],
+            ]);
+
+            $row++;
+            $this->text($sheet, 'A'.$row, 'Marcar «Recibido» y firmar con bolígrafo al entregar el efectivo.');
+            $sheet->mergeCells('A'.$row.':E'.$row);
+            $sheet->getStyle('A'.$row)->getFont()->setName(self::FONT)->setSize(9)->setItalic(true)
+                ->setColor(new Color(self::FAINT));
+        }
+
+        $sheet->getPageSetup()
+            ->setPaperSize(PageSetup::PAPERSIZE_LETTER)
+            ->setOrientation(PageSetup::ORIENTATION_PORTRAIT)
+            ->setFitToWidth(1)
+            ->setFitToHeight(0)
+            ->setRowsToRepeatAtTopByStartAndEnd(1, 6)
+            ->setHorizontalCentered(true);
+    }
+
+    private function deliveryBlockBorders(Worksheet $sheet, int $startRow, int $endRow): void
+    {
+        $thin = ['borderStyle' => Border::BORDER_THIN, 'color' => ['rgb' => self::BORDER]];
+        $hair = ['borderStyle' => Border::BORDER_HAIR, 'color' => ['rgb' => self::BORDER_SOFT]];
+
+        foreach (range($startRow, $endRow) as $currentRow) {
+            // Cobrador y firma están combinados: solo bordes exteriores del bloque.
+            $sheet->getStyle('A'.$currentRow)->applyFromArray(['borders' => ['left' => $thin, 'right' => $thin]]);
+            $sheet->getStyle('E'.$currentRow)->applyFromArray(['borders' => ['left' => $thin, 'right' => $thin]]);
+
+            $separator = $currentRow === $endRow
+                ? ['top' => $hair, 'bottom' => $thin]
+                : ['bottom' => $hair];
+
+            $sheet->getStyle('B'.$currentRow)->applyFromArray(['borders' => array_merge(['left' => $thin], $separator)]);
+            $sheet->getStyle('C'.$currentRow)->applyFromArray(['borders' => array_merge(['left' => $hair], $separator)]);
+            $sheet->getStyle('D'.$currentRow)->applyFromArray(['borders' => array_merge(['left' => $hair], $separator)]);
+        }
+
+        $sheet->getStyle('A'.$startRow.':E'.$startRow)->applyFromArray(['borders' => ['top' => $thin]]);
+        $sheet->getStyle('A'.$endRow.':E'.$endRow)->applyFromArray(['borders' => ['bottom' => $thin]]);
     }
 
     /**

@@ -673,7 +673,7 @@ it('downloads the report as an xlsx workbook with an auditable filename', functi
 
     $workbook = collectionReportWorkbook($contents);
 
-    expect($workbook->getSheetNames())->toBe(['Detalle', 'Resumen']);
+    expect($workbook->getSheetNames())->toBe(['Detalle', 'Resumen', 'Arqueo']);
 
     $detail = $workbook->getSheetByName('Detalle');
     $summary = $workbook->getSheetByName('Resumen');
@@ -828,4 +828,196 @@ it('writes amounts and dates as numeric cells in the xlsx detail', function () {
 
 it('redirects a guest away from the xlsx export', function () {
     $this->get(route('exports.download', (string) Str::uuid()))->assertRedirect();
+});
+
+it('shows whether each payment has an attachment in the report tables', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['cash']->forceFill([
+        'proof_disk' => 'local',
+        'proof_path' => 'collection-proofs/cash.jpg',
+        'proof_original_name' => 'comprobante-cash.jpg',
+        'proof_mime_type' => 'application/octet-stream',
+    ])->save();
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->assertOk()
+        ->assertSee('Adjunto')
+        ->assertSee('Ver adjunto')
+        ->assertSee('comprobante-cash.jpg');
+});
+
+it('previews an attached image proof in the report and closes the modal', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['cash']->forceFill([
+        'proof_disk' => 'local',
+        'proof_path' => 'collection-proofs/cash.jpg',
+        'proof_original_name' => 'comprobante-cash.jpg',
+        'proof_mime_type' => 'application/octet-stream',
+    ])->save();
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->call('openProof', $scenario['cash']->id)
+        ->assertSet('proofEventId', $scenario['cash']->id)
+        ->assertSet('proofIsImage', true)
+        ->assertSet('proofUrl', route('collections.proof', $scenario['cash']->id))
+        ->assertSee('Comprobante adjunto')
+        ->assertDontSee('no se puede previsualizar')
+        ->call('closeProof')
+        ->assertSet('proofEventId', '')
+        ->assertSet('proofUrl', '')
+        ->assertSet('proofIsImage', false);
+});
+
+it('offers to open a non-image proof in a new tab from the report modal', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['cash']->forceFill([
+        'proof_disk' => 'local',
+        'proof_path' => 'collection-proofs/cash.pdf',
+        'proof_original_name' => 'comprobante-cash.pdf',
+        'proof_mime_type' => 'application/pdf',
+    ])->save();
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->call('openProof', $scenario['cash']->id)
+        ->assertSet('proofIsImage', false)
+        ->assertSee('no se puede previsualizar')
+        ->assertSee('Abrir archivo');
+});
+
+it('returns not found when opening a proof without attachment or outside the seller scope', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['foreign']->forceFill([
+        'proof_disk' => 'local',
+        'proof_path' => 'collection-proofs/foreign.jpg',
+        'proof_mime_type' => 'image/jpeg',
+    ])->save();
+
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-reports')
+        ->call('openProof', $scenario['qr']->id)
+        ->assertNotFound();
+
+    Livewire::test('pages::collection-reports')
+        ->call('openProof', $scenario['foreign']->id)
+        ->assertNotFound();
+});
+
+it('writes the delivery blocks by collector in the xlsx Arqueo sheet', function () {
+    $scenario = collectionReportScenario();
+
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
+
+    $workbook = collectionReportWorkbook($contents);
+    $sheet = $workbook->getSheetByName('Arqueo');
+
+    expect($sheet)->not->toBeNull();
+
+    $names = [$scenario['seller']->name, $scenario['otherSeller']->name];
+    sort($names, SORT_STRING);
+    $sellerStart = $names[0] === $scenario['seller']->name ? 7 : 8;
+    $sellerEnd = $sellerStart + 2;
+    $otherStart = $sellerStart === 7 ? $sellerEnd + 1 : 7;
+
+    $merges = array_keys($sheet?->getMergeCells() ?? []);
+
+    expect($sheet?->getCell('A6')->getValue())->toBe('Cobrador')
+        ->and($sheet?->getCell('B6')->getValue())->toBe('Método de pago')
+        ->and($sheet?->getCell('C6')->getValue())->toBe('Monto')
+        ->and($sheet?->getCell('D6')->getValue())->toBe('Recibido')
+        ->and($sheet?->getCell('E6')->getValue())->toBe('Firma')
+        ->and($sheet?->getCell('A'.$sellerStart)->getValue())->toBe($scenario['seller']->name)
+        ->and($sheet?->getCell('A'.$otherStart)->getValue())->toBe($scenario['otherSeller']->name)
+        ->and($merges)->toContain('A'.$sellerStart.':A'.$sellerEnd)
+        ->and($merges)->toContain('E'.$sellerStart.':E'.$sellerEnd)
+        ->and($sheet?->getPageSetup()->getRowsToRepeatAtTop())->toBe([1, 6])
+        ->and($sheet?->getPageSetup()->getFitToWidth())->toBe(1);
+
+    expect(array_map(
+        fn (int $row): mixed => $sheet?->getCell('B'.$row)->getValue(),
+        range($sellerStart, $sellerEnd),
+    ))->toBe(['Efectivo', 'QR', 'Depósito-Transferencia'])
+        ->and(array_map(
+            fn (int $row): float => (float) $sheet?->getCell('C'.$row)->getValue(),
+            range($sellerStart, $sellerEnd),
+        ))->toBe([100.0, 200.0, 50.0]);
+
+    foreach (range($sellerStart, $sellerEnd) as $row) {
+        expect($sheet?->getCell('C'.$row)->getStyle()->getNumberFormat()->getFormatCode())
+            ->toContain('BOB')
+            ->and($sheet?->getCell('D'.$row)->getValue())->toBeNull();
+    }
+
+    expect($sheet?->getCell('E'.$sellerStart)->getValue())->toBeNull()
+        ->and($sheet?->getStyle('A'.$sellerStart)->getBorders()->getLeft()->getBorderStyle())->toBe('thin')
+        ->and($sheet?->getStyle('E'.$sellerStart)->getBorders()->getRight()->getBorderStyle())->toBe('thin');
+
+    $workbook->disconnectWorksheets();
+});
+
+it('keeps currencies separate inside a collector block in the Arqueo sheet', function () {
+    $scenario = collectionReportScenario();
+
+    CollectionEvent::factory()->accepted()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'invoice_id' => $scenario['invoice']->id,
+        'seller_user_id' => $scenario['seller']->id,
+        'amount' => 70,
+        'currency' => 'USD',
+        'payment_method' => PaymentMethod::Cash,
+        'collected_on' => now()->toDateString(),
+        'number' => 6,
+        'number_code' => 'RP-000000006',
+    ]);
+
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx);
+
+    $workbook = collectionReportWorkbook($contents);
+    $sheet = $workbook->getSheetByName('Arqueo');
+
+    $names = [$scenario['seller']->name, $scenario['otherSeller']->name];
+    sort($names, SORT_STRING);
+    $sellerStart = $names[0] === $scenario['seller']->name ? 7 : 8;
+    $sellerEnd = $sellerStart + 3;
+
+    expect(array_keys($sheet?->getMergeCells() ?? []))->toContain('A'.$sellerStart.':A'.$sellerEnd)
+        ->and(array_map(
+            fn (int $row): mixed => $sheet?->getCell('B'.$row)->getValue(),
+            range($sellerStart, $sellerEnd),
+        ))->toBe(['Efectivo', 'Efectivo', 'QR', 'Depósito-Transferencia'])
+        ->and(array_map(
+            fn (int $row): float => (float) $sheet?->getCell('C'.$row)->getValue(),
+            range($sellerStart, $sellerEnd),
+        ))->toBe([100.0, 70.0, 200.0, 50.0])
+        ->and($sheet?->getCell('C'.$sellerStart)->getStyle()->getNumberFormat()->getFormatCode())->toContain('BOB')
+        ->and($sheet?->getCell('C'.($sellerStart + 1))->getStyle()->getNumberFormat()->getFormatCode())->toContain('USD');
+
+    $workbook->disconnectWorksheets();
+});
+
+it('writes an empty message in the Arqueo sheet when there are no collections', function () {
+    $scenario = collectionReportScenario();
+
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx, [
+        'from' => now()->addDay()->toDateString(),
+        'to' => now()->addDay()->toDateString(),
+    ]);
+
+    $workbook = collectionReportWorkbook($contents);
+    $sheet = $workbook->getSheetByName('Arqueo');
+
+    expect($sheet?->getCell('A7')->getValue())->toBe('Sin cobros para este periodo y filtros.')
+        ->and(array_keys($sheet?->getMergeCells() ?? []))->toContain('A7:E7');
+
+    $workbook->disconnectWorksheets();
 });

@@ -1,5 +1,6 @@
 <?php
 
+use App\Actions\Export\DeleteExports;
 use App\Actions\Export\RequestExport;
 use App\Enums\CollectionStatus;
 use App\Enums\ExportStatus;
@@ -12,8 +13,11 @@ use App\Models\Customer;
 use App\Models\Export;
 use App\Models\Invoice;
 use App\Models\SalesRep;
+use App\Models\User;
 use App\Notifications\ExportFailed;
 use App\Notifications\ExportReady;
+use App\Support\Tenancy\CurrentTenant;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\DB;
@@ -565,4 +569,175 @@ it('schedules the exports worker to poll briefly within a bounded window', funct
 
     expect($worker)->not->toBeNull()
         ->and($worker?->expiresAt)->toBe(5);
+});
+
+it('deletes finished and failed exports with their files but keeps active and other users exports', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $done = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+    Storage::disk('exports')->put((string) $done->path, 'contenido');
+
+    $failed = Export::factory()->failed()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx,
+    ]);
+
+    $queued = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+    ]);
+
+    $otherUserDone = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['otherSeller']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+    Storage::disk('exports')->put((string) $otherUserDone->path, 'ajeno');
+
+    $result = app(DeleteExports::class)->handle($scenario['supervisor']);
+
+    expect($result)->toBe(['deleted' => 2, 'files' => 1])
+        ->and(Export::query()->find($done->id))->toBeNull()
+        ->and(Export::query()->find($failed->id))->toBeNull()
+        ->and(Export::query()->find($queued->id))->not->toBeNull()
+        ->and(Export::query()->find($otherUserDone->id))->not->toBeNull()
+        ->and(Storage::disk('exports')->exists((string) $done->path))->toBeFalse()
+        ->and(Storage::disk('exports')->exists((string) $otherUserDone->path))->toBeTrue();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.deleted',
+        'entity_id' => $done->id,
+    ]);
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.deleted',
+        'entity_id' => $failed->id,
+    ]);
+});
+
+it('does not delete exports from another company', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $own = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+    Storage::disk('exports')->put((string) $own->path, 'propio');
+
+    $otherTenant = tenantContext(['code' => 'OTR']);
+    memberFor($otherTenant, TenantRole::Supervisor, user: $scenario['supervisor']);
+
+    $otherCompany = Export::factory()->done()->create([
+        'tenant_id' => $otherTenant->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx,
+    ]);
+    Storage::disk('exports')->put((string) $otherCompany->path, 'otra empresa');
+
+    app(CurrentTenant::class)->set($scenario['tenant']->id);
+
+    app(DeleteExports::class)->handle($scenario['supervisor']);
+
+    expect(Export::query()->withoutGlobalScope('tenant')->find($own->id))->toBeNull()
+        ->and(Export::query()->withoutGlobalScope('tenant')->find($otherCompany->id))->not->toBeNull()
+        ->and(Storage::disk('exports')->exists((string) $own->path))->toBeFalse()
+        ->and(Storage::disk('exports')->exists((string) $otherCompany->path))->toBeTrue();
+});
+
+it('forbids deleting exports without permission in the current company', function () {
+    exportFlowScenario();
+
+    $outsider = User::factory()->create();
+
+    expect(fn () => app(DeleteExports::class)->handle($outsider))
+        ->toThrow(AuthorizationException::class);
+});
+
+it('deletes all finished exports from the exports page after confirming', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $done = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+
+    $failed = Export::factory()->failed()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx,
+    ]);
+
+    $queued = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+    ]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::exports')
+        ->assertSet('confirmingDeleteAll', false)
+        ->call('askDeleteAll')
+        ->assertSet('confirmingDeleteAll', true)
+        ->call('deleteAll')
+        ->assertSet('confirmingDeleteAll', false)
+        ->assertSet('notice', '2 exportaciones borradas. Las que están en curso se conservan.')
+        ->assertHasNoErrors();
+
+    expect(Export::query()->find($done->id))->toBeNull()
+        ->and(Export::query()->find($failed->id))->toBeNull()
+        ->and(Export::query()->find($queued->id))->not->toBeNull();
+});
+
+it('deletes all finished exports from the export status popover', function () {
+    $scenario = exportFlowScenario();
+
+    Storage::fake('exports');
+
+    $done = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+
+    $failed = Export::factory()->failed()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx,
+    ]);
+
+    $queued = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+    ]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('export-status')
+        ->call('deleteAll')
+        ->assertSet('removedCount', 2)
+        ->assertHasNoErrors();
+
+    expect(Export::query()->find($done->id))->toBeNull()
+        ->and(Export::query()->find($failed->id))->toBeNull()
+        ->and(Export::query()->find($queued->id))->not->toBeNull();
 });

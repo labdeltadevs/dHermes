@@ -141,6 +141,51 @@ final class CollectionReportData
     }
 
     /**
+     * Bloques de entrega por cobrador para la hoja «Arqueo»: un bloque por
+     * vendedor («Cobrado por») y, dentro, una fila por método de pago y moneda
+     * (nunca se mezclan monedas en un mismo monto).
+     *
+     * @return Collection<int, array{
+     *     seller: string,
+     *     methods: array<int, array{label: string, method: string, currency: string, total: float, count: int}>
+     * }>
+     */
+    public function deliveryBlocks(): Collection
+    {
+        $methodOrder = [];
+
+        foreach (PaymentMethod::cases() as $index => $method) {
+            $methodOrder[$method->value] = $index;
+        }
+
+        return $this->rows
+            ->groupBy('seller')
+            ->sortKeys()
+            ->map(fn (Collection $group, string $seller): array => [
+                'seller' => $seller,
+                'methods' => $group
+                    ->groupBy(fn (array $row): string => $row['method'].'|'.$row['currency'])
+                    ->map(function (Collection $methodRows): array {
+                        $first = $methodRows->first() ?? [];
+                        $currency = (string) ($first['currency'] ?? '');
+
+                        return [
+                            'label' => (string) ($first['method_label'] ?? ''),
+                            'method' => (string) ($first['method'] ?? ''),
+                            'currency' => $currency,
+                            'total' => (float) $methodRows->sum('amount'),
+                            'count' => $methodRows->count(),
+                        ];
+                    })
+                    ->sort(fn (array $left, array $right): int => (($methodOrder[$left['method']] ?? PHP_INT_MAX) <=> ($methodOrder[$right['method']] ?? PHP_INT_MAX))
+                        ?: strcmp($left['currency'], $right['currency']))
+                    ->values()
+                    ->all(),
+            ])
+            ->values();
+    }
+
+    /**
      * Huella determinística del contenido exportable. Permite comparar dos
      * archivos generados con los mismos filtros sin abrirlos.
      */
