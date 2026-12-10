@@ -5,7 +5,10 @@ use App\Enums\CollectionKind;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\Invoice;
+use App\Models\TenantUser;
+use App\Models\User;
 use App\Queries\SellerPortfolioQuery;
+use App\Support\Collection\DeliveredBy;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
@@ -26,6 +29,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     public string $currency = '';
 
     public string $paymentMethod = PaymentMethod::Cash->value;
+
+    public ?string $deliveredById = null;
 
     public string $collectedOn = '';
 
@@ -87,7 +92,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public function changeInvoice(): void
     {
-        $this->reset(['invoiceId', 'amount', 'currency', 'paymentMethod', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'proof', 'confirmed']);
+        $this->reset(['invoiceId', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'proof', 'confirmed']);
         $this->resetValidation();
         Gate::authorize('viewAny', Invoice::class);
     }
@@ -122,6 +127,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             'currency' => $this->currency,
             'local_amount' => $this->localAmount === '' ? null : $this->localAmount,
             'payment_method' => $this->paymentMethod,
+            'delivered_by_user_id' => $this->deliveredById,
             'collected_on' => $this->collectedOn,
             'kind' => $this->kind,
             'notes' => $this->notes === '' ? null : $this->notes,
@@ -168,6 +174,15 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             'invoices' => $invoices,
             'canCreate' => $canCreate,
             'today' => now()->toDateString(),
+            'deliverers' => $user instanceof User
+                ? DeliveredBy::candidatesFor($user)
+                    ->map(fn (TenantUser $membership): array => [
+                        'value' => $membership->user_id,
+                        'label' => $membership->user?->name ?? 'Usuario',
+                    ])
+                    ->values()
+                    ->all()
+                : [],
         ]);
     }
 };
@@ -310,6 +325,19 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                             @endforeach
                         </select>
                         @error('payment_method')
+                            <p class="field-error">{{ $message }}</p>
+                        @enderror
+                    </div>
+
+                    <div>
+                        <label for="collection-delivered-by" class="label">Entregado Por</label>
+                        <select id="collection-delivered-by" wire:model="deliveredById" class="select">
+                            <option value="">Ninguno</option>
+                            @foreach ($deliverers as $deliverer)
+                                <option value="{{ $deliverer['value'] }}">{{ $deliverer['label'] }}</option>
+                            @endforeach
+                        </select>
+                        @error('delivered_by_user_id')
                             <p class="field-error">{{ $message }}</p>
                         @enderror
                     </div>

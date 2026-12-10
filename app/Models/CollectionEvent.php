@@ -24,6 +24,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $flash_cardcode
  * @property string|null $flash_customer_name
  * @property string $seller_user_id
+ * @property string|null $delivered_by_user_id
  * @property string $amount
  * @property string $currency
  * @property string|null $local_amount
@@ -54,6 +55,7 @@ use Illuminate\Support\Carbon;
     'flash_cardcode',
     'flash_customer_name',
     'seller_user_id',
+    'delivered_by_user_id',
     'amount',
     'currency',
     'local_amount',
@@ -112,6 +114,16 @@ class CollectionEvent extends Model implements Verifiable
     public function seller(): BelongsTo
     {
         return $this->belongsTo(User::class, 'seller_user_id');
+    }
+
+    /**
+     * Usuario que entregó físicamente el pedido asociado a la factura.
+     *
+     * @return BelongsTo<User, $this>
+     */
+    public function deliveredBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'delivered_by_user_id');
     }
 
     /**

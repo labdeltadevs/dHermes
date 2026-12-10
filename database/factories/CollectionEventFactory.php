@@ -24,6 +24,7 @@ class CollectionEventFactory extends Factory
             'tenant_id' => fn (): string => app(CurrentTenant::class)->requireId(),
             'invoice_id' => fn (): string => Invoice::factory()->create()->id,
             'seller_user_id' => User::factory(),
+            'delivered_by_user_id' => null,
             'amount' => $amount,
             'currency' => 'BOB',
             'local_amount' => $amount,

@@ -382,13 +382,14 @@
             <thead>
                 <tr>
                     <th style="width: 9%">Identificador</th>
-                    <th style="width: 18%">Factura(s)</th>
-                    <th style="width: 17%">Cliente</th>
-                    <th style="width: 12%">Cobrado por</th>
+                    <th style="width: 17%">Factura(s)</th>
+                    <th style="width: 15%">Cliente</th>
+                    <th style="width: 11%">Cobrado por</th>
                     <th style="width: 8%">Ciudad</th>
-                    <th style="width: 11%">Forma de pago</th>
+                    <th style="width: 10%">Entregado Por</th>
+                    <th style="width: 10%">Forma de pago</th>
                     <th style="width: 9%">Fecha / hora</th>
-                    <th class="num" style="width: 9%">Monto</th>
+                    <th class="num" style="width: 8%">Monto</th>
                     <th style="width: 7%">Estado</th>
                 </tr>
             </thead>
@@ -409,6 +410,7 @@
                         </td>
                         <td class="muted">{{ $row['seller'] !== '' ? $row['seller'] : '—' }}</td>
                         <td class="muted">{{ $row['city'] !== '' ? $row['city'] : '—' }}</td>
+                        <td class="muted">{{ $row['delivered_by'] !== '' ? $row['delivered_by'] : '—' }}</td>
                         <td class="muted">{{ $row['method_label'] }}</td>
                         <td class="muted">{{ $row['created_at'] }}</td>
                         <td class="num amt">{{ number_format($row['amount'], 2, ',', '.') }}</td>

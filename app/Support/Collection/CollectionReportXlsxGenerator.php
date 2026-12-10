@@ -56,9 +56,10 @@ final class CollectionReportXlsxGenerator
         'Monto',
         'Fecha / hora de registro',
         'Estado',
+        'Entregado Por',
     ];
 
-    private const DETAIL_WIDTHS = [20, 34, 26, 16, 34, 24, 18, 18, 10, 14, 22, 16];
+    private const DETAIL_WIDTHS = [20, 34, 26, 16, 34, 24, 18, 18, 10, 14, 22, 16, 24];
 
     /**
      * @param  Collection<int, CollectionEvent>  $events
@@ -171,6 +172,7 @@ final class CollectionReportXlsxGenerator
             }
 
             $this->text($sheet, 'L'.$rowNumber, $row['status']);
+            $this->text($sheet, 'M'.$rowNumber, $row['delivered_by']);
         }
 
         $lastRow = $rowNumber;

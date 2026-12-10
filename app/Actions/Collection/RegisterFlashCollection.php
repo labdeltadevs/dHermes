@@ -12,6 +12,7 @@ use App\Support\Audit\AuditLogger;
 use App\Support\Collection\CardcodeNormalizer;
 use App\Support\Collection\CollectionNumberAllocator;
 use App\Support\Collection\CollectionProofStorage;
+use App\Support\Collection\DeliveredBy;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -50,6 +51,7 @@ final class RegisterFlashCollection
             'flash_cardcode' => ['required', 'string', 'max:1000'],
             'flash_customer_name' => ['required', 'string', 'max:1000'],
             'payment_method' => ['required', Rule::enum(PaymentMethod::class)],
+            'delivered_by_user_id' => ['nullable', 'uuid'],
             'collected_on' => ['required', 'date'],
             'notes' => ['nullable', 'string', 'max:1000'],
             'voucher_code' => [
@@ -65,6 +67,20 @@ final class RegisterFlashCollection
         $paymentMethod = $validated['payment_method'] instanceof PaymentMethod
             ? $validated['payment_method']
             : PaymentMethod::from((string) $validated['payment_method']);
+
+        $deliveredById = isset($validated['delivered_by_user_id'])
+            ? trim((string) $validated['delivered_by_user_id'])
+            : '';
+
+        $deliveredById = $deliveredById === '' ? null : $deliveredById;
+
+        $deliveredByError = DeliveredBy::errorFor($seller, $tenantId, $deliveredById);
+
+        if ($deliveredByError !== null) {
+            throw ValidationException::withMessages([
+                'delivered_by_user_id' => $deliveredByError,
+            ]);
+        }
 
         $voucherCode = trim((string) ($validated['voucher_code'] ?? ''));
 
@@ -100,7 +116,7 @@ final class RegisterFlashCollection
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $tenant, $tenantId, $validated, $paymentMethod, $voucherCode, $cardcode, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $tenant, $tenantId, $validated, $paymentMethod, $voucherCode, $deliveredById, $cardcode, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
                 $collectionEvent = CollectionEvent::create([
                     ...app(CollectionNumberAllocator::class)->next($tenantId),
                     'tenant_id' => $tenantId,
@@ -113,6 +129,7 @@ final class RegisterFlashCollection
                     'currency' => $tenant->local_currency,
                     'local_amount' => null,
                     'payment_method' => $paymentMethod,
+                    'delivered_by_user_id' => $deliveredById,
                     'collected_on' => $validated['collected_on'],
                     'kind' => CollectionKind::Partial,
                     'status' => $autoAccept ? CollectionStatus::Accepted : CollectionStatus::Pending,
@@ -140,6 +157,7 @@ final class RegisterFlashCollection
                         'amount' => $collectionEvent->amount,
                         'currency' => $collectionEvent->currency,
                         'payment_method' => $collectionEvent->payment_method->value,
+                        'delivered_by_user_id' => $collectionEvent->delivered_by_user_id,
                         'voucher_code' => $collectionEvent->voucher_code,
                         'has_proof' => $collectionEvent->proof_path !== null,
                         'auto_accepted' => $autoAccept,

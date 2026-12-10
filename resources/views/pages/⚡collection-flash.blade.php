@@ -5,7 +5,10 @@ use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\Customer;
 use App\Models\Tenant;
+use App\Models\TenantUser;
+use App\Models\User;
 use App\Support\Collection\CardcodeNormalizer;
+use App\Support\Collection\DeliveredBy;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +32,8 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
     public string $flashCustomerName = '';
 
     public string $paymentMethod = PaymentMethod::Cash->value;
+
+    public ?string $deliveredById = null;
 
     public string $collectedOn = '';
 
@@ -262,6 +267,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
             'flash_cardcode' => $this->flashCardcode,
             'flash_customer_name' => $this->flashCustomerName,
             'payment_method' => $this->paymentMethod,
+            'delivered_by_user_id' => $this->deliveredById,
             'collected_on' => $this->collectedOn,
             'notes' => $this->notes === '' ? null : $this->notes,
             'voucher_code' => $this->voucherCode === '' ? null : $this->voucherCode,
@@ -275,10 +281,20 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
     public function render()
     {
         $tenant = Tenant::query()->find(app(CurrentTenant::class)->requireId());
+        $user = auth()->user();
 
         return $this->view()->with([
             'currency' => $tenant?->local_currency ?? '—',
             'today' => now()->toDateString(),
+            'deliverers' => $user instanceof User
+                ? DeliveredBy::candidatesFor($user)
+                    ->map(fn (TenantUser $membership): array => [
+                        'value' => $membership->user_id,
+                        'label' => $membership->user?->name ?? 'Usuario',
+                    ])
+                    ->values()
+                    ->all()
+                : [],
         ]);
     }
 };
@@ -614,6 +630,32 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                             class="input pl-10 min-h-[46px] rounded-xl transition duration-200 hover:border-brand-300 focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
                     </div>
                     @error('collectedOn')
+                        <p class="field-error mt-1.5">{{ $message }}</p>
+                    @enderror
+                </div>
+
+                {{-- Entregado por --}}
+                <div class="min-w-0">
+                    <label for="flash-delivered-by" class="label">Entregado Por</label>
+                    <div class="relative mt-1.5">
+                        <div
+                            class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-muted z-10">
+                            <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                                aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.5 20.25a7.5 7.5 0 0 1 15 0" />
+                            </svg>
+                        </div>
+                        <select id="flash-delivered-by" wire:model="deliveredById"
+                            class="select pl-10 min-h-[46px] rounded-xl appearance-none
+                                   transition duration-200 hover:border-brand-300 focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
+                            <option value="">Ninguno</option>
+                            @foreach ($deliverers as $deliverer)
+                                <option value="{{ $deliverer['value'] }}">{{ $deliverer['label'] }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    @error('delivered_by_user_id')
                         <p class="field-error mt-1.5">{{ $message }}</p>
                     @enderror
                 </div>

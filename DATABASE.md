@@ -203,10 +203,11 @@ Cobro registrado por un vendedor o cobrador.
 | `tenant_id` | `UUID` FK `tenants` | No | — |
 | `invoice_id` | `UUID` FK `invoices` | No | — |
 | `seller_user_id` | `UUID` FK `users` | No | — |
+| `delivered_by_user_id` | `UUID` FK `users` | Sí | — | Usuario par (misma empresa y ciudad que quien registra) que entregó el pedido; `nullOnDelete` |
 | `amount` | `NUMERIC(19,6)` | No | — |
 | `currency` | `CHAR(3)` | No | — |
 | `local_amount` | `NUMERIC(19,6)` | Sí | — |
-| `payment_method` | `cash`, `check`, `transfer`, `other` | No | — |
+| `payment_method` | `cash`, `qr`, `deposit_transfer`, `check`, `other` | No | — |
 | `collected_on` | `DATE` | No | — |
 | `kind` | `full`, `partial` | No | — |
 | `status` | `VARCHAR(64)` | No | `pending` |
@@ -254,7 +255,7 @@ Cobro registrado por un vendedor o cobrador.
 | `tenant_id` | `UUID` FK `tenants` | No | — |
 | `cash_session_id` | `UUID` FK `cash_sessions` | No | — |
 | `collection_event_id` | `UUID` FK `collection_events` | No | — |
-| `payment_method` | `cash`, `check`, `transfer`, `other` | No | — |
+| `payment_method` | `cash`, `qr`, `deposit_transfer`, `check`, `other` | No | — |
 | `amount` | `NUMERIC(19,6)` | No | — |
 | `reference` | `VARCHAR` | Sí | — |
 

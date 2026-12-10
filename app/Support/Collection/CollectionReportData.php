@@ -9,6 +9,7 @@ use App\Models\Invoice;
 use App\Models\Receipt;
 use App\Models\ReceiptApplication;
 use App\Models\TenantUser;
+use App\Models\User;
 use DateTimeInterface;
 use Illuminate\Support\Collection;
 
@@ -32,6 +33,7 @@ final class CollectionReportData
      *     customer: string,
      *     seller: string,
      *     city: string,
+     *     delivered_by: string,
      *     status: string,
      *     method: string,
      *     method_label: string
@@ -121,6 +123,7 @@ final class CollectionReportData
      *     customer: string,
      *     seller: string,
      *     city: string,
+     *     delivered_by: string,
      *     status: string,
      *     method: string,
      *     method_label: string
@@ -284,6 +287,7 @@ final class CollectionReportData
      *     customer: string,
      *     seller: string,
      *     city: string,
+     *     delivered_by: string,
      *     status: string,
      *     method: string,
      *     method_label: string
@@ -306,6 +310,10 @@ final class CollectionReportData
 
         $createdAt = $event->created_at;
 
+        $deliveredBy = $event->relationLoaded('deliveredBy')
+            ? $event->getRelation('deliveredBy')
+            : $event->deliveredBy;
+
         return [
             'id' => (string) $event->id,
             'number' => (int) ($event->number ?? 0),
@@ -319,6 +327,7 @@ final class CollectionReportData
             'customer' => $customer,
             'seller' => (string) $event->seller->name,
             'city' => is_string($city) ? $city : '',
+            'delivered_by' => $deliveredBy instanceof User ? (string) $deliveredBy->name : '',
             'status' => $event->status->label(),
             'method' => $event->payment_method->value,
             'method_label' => $event->payment_method->label(),

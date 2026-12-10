@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\Collection\CollectionNumberAllocator;
 use App\Support\Collection\CollectionProofStorage;
+use App\Support\Collection\DeliveredBy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -40,6 +41,7 @@ final class RegisterCollection
             'currency' => ['required', 'string', 'size:3'],
             'local_amount' => ['nullable', 'numeric'],
             'payment_method' => ['required', Rule::enum(PaymentMethod::class)],
+            'delivered_by_user_id' => ['nullable', 'uuid'],
             'collected_on' => ['required', 'date'],
             'kind' => ['required', Rule::enum(CollectionKind::class)],
             'notes' => ['nullable', 'string', 'max:1000'],
@@ -56,6 +58,20 @@ final class RegisterCollection
         $paymentMethod = $validated['payment_method'] instanceof PaymentMethod
             ? $validated['payment_method']
             : PaymentMethod::from((string) $validated['payment_method']);
+
+        $deliveredById = isset($validated['delivered_by_user_id'])
+            ? trim((string) $validated['delivered_by_user_id'])
+            : '';
+
+        $deliveredById = $deliveredById === '' ? null : $deliveredById;
+
+        $deliveredByError = DeliveredBy::errorFor($seller, $invoice->tenant_id, $deliveredById);
+
+        if ($deliveredByError !== null) {
+            throw ValidationException::withMessages([
+                'delivered_by_user_id' => $deliveredByError,
+            ]);
+        }
 
         $voucherCode = trim((string) ($validated['voucher_code'] ?? ''));
 
@@ -97,7 +113,7 @@ final class RegisterCollection
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $invoice, $validated, $amount, $kind, $voucherCode, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $invoice, $validated, $amount, $kind, $voucherCode, $deliveredById, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
                 $invoice = Invoice::query()
                     ->whereKey($invoice->getKey())
                     ->lockForUpdate()
@@ -112,6 +128,7 @@ final class RegisterCollection
                     ...$attributes,
                     ...app(CollectionNumberAllocator::class)->next($invoice->tenant_id),
                     'voucher_code' => $voucherCode,
+                    'delivered_by_user_id' => $deliveredById,
                     'tenant_id' => $invoice->tenant_id,
                     'invoice_id' => $invoice->id,
                     'seller_user_id' => $seller->id,
@@ -134,6 +151,7 @@ final class RegisterCollection
                         'amount' => $collectionEvent->amount,
                         'currency' => $collectionEvent->currency,
                         'payment_method' => $collectionEvent->payment_method->value,
+                        'delivered_by_user_id' => $collectionEvent->delivered_by_user_id,
                         'voucher_code' => $collectionEvent->voucher_code,
                         'has_proof' => $collectionEvent->proof_path !== null,
                         'auto_accepted' => $autoAccept,

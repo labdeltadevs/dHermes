@@ -27,6 +27,7 @@ final class CollectionQuery
             'invoice.customer',
             'invoice.salesRep',
             'seller',
+            'deliveredBy:id,name',
             'reviewedBy:id,name',
         ]);
 

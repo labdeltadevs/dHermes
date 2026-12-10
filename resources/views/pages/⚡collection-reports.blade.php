@@ -1,5 +1,6 @@
 <?php
 
+use App\Actions\Collection\CorrectCollectionPaymentMethod;
 use App\Actions\Export\RequestExport;
 use App\Enums\CollectionStatus;
 use App\Enums\ExportType;
@@ -33,6 +34,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
     /** @var list<string> */
     public array $currency = [];
+
+    /** @var array<string, string> */
+    public array $paymentMethodDraft = [];
 
     public string $exportNotice = '';
 
@@ -80,6 +84,42 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         $this->exportNotice = $export->status->isActive() ? 'Exportación en cola. Te avisaremos por la campanita cuando esté lista.' : 'Ya tienes una exportación con estos filtros en curso.';
 
         $this->dispatch('exports.requested');
+    }
+
+    /**
+     * Autoguardado del combobox de método de pago (solo administradores/supervisores).
+     */
+    public function updatePaymentMethod(string $eventId, ?string $method = null): void
+    {
+        $user = auth()->user();
+
+        abort_unless($user instanceof User, 403);
+
+        $method ??= $this->paymentMethodDraft[$eventId] ?? null;
+
+        if ($method === null || $method === '') {
+            return;
+        }
+
+        $event = app(CollectionQuery::class)->for($user)->find($eventId);
+
+        if ($event === null) {
+            unset($this->paymentMethodDraft[$eventId]);
+
+            return;
+        }
+
+        try {
+            app(CorrectCollectionPaymentMethod::class)->handle($user, $event, $method);
+
+            unset($this->paymentMethodDraft[$eventId]);
+
+            session()->flash('status', 'Método de pago actualizado.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            unset($this->paymentMethodDraft[$eventId]);
+
+            $this->addError('payment_method', $exception->errors()['payment_method'][0] ?? 'No se pudo actualizar el método de pago.');
+        }
     }
 
     public function render()
@@ -590,7 +630,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                     <div class="min-h-0 overflow-hidden">
                         {{-- Contenedor con altura fija y scroll vertical + horizontal --}}
                         <div class="max-h-[460px] overflow-auto {{ $scrollClasses }}">
-                            <table class="w-full min-w-[920px] border-separate border-spacing-0 text-[13px] leading-5">
+                            <table class="w-full min-w-[1180px] border-separate border-spacing-0 text-[13px] leading-5">
                                 <thead>
                                     <tr class="text-left">
                                         <th
@@ -618,6 +658,14 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                             Cobrado por
                                         </th>
                                         <th
+                                            class="sticky top-0 z-20 whitespace-nowrap border-b border-black/[0.07] bg-[#FAFAF8] px-4 py-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/50">
+                                            Entregado Por
+                                        </th>
+                                        <th
+                                            class="sticky top-0 z-20 whitespace-nowrap border-b border-black/[0.07] bg-[#FAFAF8] px-4 py-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/50">
+                                            Método de pago
+                                        </th>
+                                        <th
                                             class="sticky top-0 z-20 whitespace-nowrap border-b border-black/[0.07] bg-[#FAFAF8] px-4 py-3 pr-5 text-right text-[10.5px] font-semibold uppercase tracking-[0.06em] text-black/50">
                                             Estado
                                         </th>
@@ -637,6 +685,12 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                                 ($event->flash_customer_name ?? '—');
                                             $sellerName = $event->seller?->name ?? '—';
                                             $sellerCity = $cityByUser->get($event->seller_user_id) ?: '—';
+                                            $deliveredByName = $event->deliveredBy?->name ?? '—';
+                                            $canCorrectMethod = $isApprover
+                                                && ! in_array($event->status, [
+                                                    \App\Enums\CollectionStatus::Rejected,
+                                                    \App\Enums\CollectionStatus::Cancelled,
+                                                ], true);
                                         @endphp
 
                                         <tr wire:key="report-row-{{ $event->id }}"
@@ -698,6 +752,34 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                                     title="{{ $sellerCity }}">
                                                     {{ $sellerCity }}
                                                 </p>
+                                            </td>
+
+                                            {{-- Entregado por --}}
+                                            <td
+                                                class="max-w-[180px] border-b border-black/[0.05] px-4 py-3 align-middle">
+                                                <p class="truncate text-black/80" title="{{ $deliveredByName }}">
+                                                    {{ $deliveredByName }}
+                                                </p>
+                                            </td>
+
+                                            {{-- Método de pago (ratificable por supervisores) --}}
+                                            <td
+                                                class="whitespace-nowrap border-b border-black/[0.05] px-4 py-3 align-middle">
+                                                @if ($canCorrectMethod)
+                                                    <select aria-label="Método de pago"
+                                                        wire:model.live="paymentMethodDraft.{{ $event->id }}"
+                                                        wire:change="updatePaymentMethod('{{ $event->id }}')"
+                                                        class="select w-40 text-xs">
+                                                        @foreach (\App\Enums\PaymentMethod::cases() as $methodOption)
+                                                            <option value="{{ $methodOption->value }}"
+                                                                @selected($methodOption->value === $event->payment_method->value)>
+                                                                {{ $methodOption->label() }}
+                                                            </option>
+                                                        @endforeach
+                                                    </select>
+                                                @else
+                                                    <span class="text-black/80">{{ $event->payment_method->label() }}</span>
+                                                @endif
                                             </td>
 
                                             {{-- Estado --}}

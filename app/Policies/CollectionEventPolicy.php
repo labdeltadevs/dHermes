@@ -94,4 +94,18 @@ class CollectionEventPolicy
     {
         return $this->hasPermission($user, $collectionEvent, Permission::CollectionsVoid);
     }
+
+    /**
+     * Solo cuentas por encima del vendedor/cobrador (administrador/supervisor)
+     * pueden ratificar el método de pago. El monto nunca se toca aquí.
+     */
+    public function correctPaymentMethod(User $user, CollectionEvent $collectionEvent): bool
+    {
+        if ($collectionEvent->status === CollectionStatus::Rejected
+            || $collectionEvent->status === CollectionStatus::Cancelled) {
+            return false;
+        }
+
+        return $this->hasPermission($user, $collectionEvent, Permission::CollectionsApprove);
+    }
 }
