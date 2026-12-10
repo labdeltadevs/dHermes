@@ -1239,7 +1239,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
             wire:keydown.escape.window="closeCreateModal"
         >
             <div
-                class="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl bg-surface shadow-pop sm:rounded-3xl"
+                class="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-3xl bg-surface shadow-pop sm:rounded-3xl"
             >
                 <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
                     <div>
@@ -1247,7 +1247,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                             Registrar cobro
                         </h2>
                         <p class="mt-0.5 text-sm text-muted">
-                            Informa un cobro para una factura abierta de tu cartera.
+                            Informa un cobro para una o varias facturas abiertas de tu cartera.
                         </p>
                     </div>
 

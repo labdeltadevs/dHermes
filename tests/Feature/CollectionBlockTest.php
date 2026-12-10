@@ -242,6 +242,10 @@ it('registers a block from the create page with several selected invoices', func
         ->call('toggleInvoiceSelection', $scenario['invoiceB']->id)
         ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id, $scenario['invoiceB']->id])
         ->assertSee('1.500,00')
+        ->assertDontSee('Confirmo que los datos del cobro son correctos')
+        ->call('openConfirmation')
+        ->assertSet('showConfirmation', true)
+        ->assertSee('Total del bloque')
         ->set('paymentMethod', PaymentMethod::Cash->value)
         ->set('collectedOn', now()->toDateString())
         ->set('deliveredById', $scenario['peer']->id)
@@ -256,6 +260,69 @@ it('registers a block from the create page with several selected invoices', func
         ->and((float) $event?->amount)->toBe(1500.0)
         ->and($event?->invoiceLines)->toHaveCount(2)
         ->and($event?->delivered_by_user_id)->toBe($scenario['peer']->id);
+});
+
+it('registers a block from the embedded form used by the create modal', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create', ['embedded' => true])
+        ->assertOk()
+        ->assertSee('Selecciona una o varias facturas')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceB']->id)
+        ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id, $scenario['invoiceB']->id])
+        ->assertSet('showConfirmation', false)
+        ->assertSee('2 facturas seleccionadas')
+        ->assertSee('1.500,00')
+        ->assertSee('Continuar')
+        ->assertDontSee('Confirmo que los datos del cobro son correctos')
+        ->call('openConfirmation')
+        ->assertSet('showConfirmation', true)
+        ->assertSee('Total del bloque')
+        ->assertSee('Volver a la selección')
+        ->call('backToSelection')
+        ->assertSet('showConfirmation', false)
+        ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id, $scenario['invoiceB']->id])
+        ->assertDontSee('Confirmo que los datos del cobro son correctos')
+        ->call('openConfirmation')
+        ->set('paymentMethod', PaymentMethod::Cash->value)
+        ->set('collectedOn', now()->toDateString())
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertDispatched('collection-created')
+        ->assertNoRedirect();
+
+    $event = CollectionEvent::query()->first();
+
+    expect($event)->not->toBeNull()
+        ->and((float) $event?->amount)->toBe(1500.0)
+        ->and($event?->invoiceLines)->toHaveCount(2);
+});
+
+it('does not open the confirmation step without selected invoices', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create', ['embedded' => true])
+        ->assertOk()
+        ->call('openConfirmation')
+        ->assertSet('showConfirmation', false)
+        ->assertHasErrors('invoices')
+        ->assertDontSee('Confirmo que los datos del cobro son correctos');
+});
+
+it('does not allow selecting another customer invoice in the embedded form', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create', ['embedded' => true])
+        ->assertOk()
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id])
+        ->assertHasErrors('invoices');
 });
 
 it('does not allow selecting an invoice from another customer in the create page', function () {

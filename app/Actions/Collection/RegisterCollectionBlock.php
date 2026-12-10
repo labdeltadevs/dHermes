@@ -6,15 +6,14 @@ use App\Enums\CollectionKind;
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
-use App\Models\CollectionEventInvoice;
 use App\Models\Invoice;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Queries\PendingCollectionQuery;
 use App\Support\Audit\AuditLogger;
 use App\Support\Collection\CollectionNumberAllocator;
 use App\Support\Collection\CollectionProofStorage;
 use App\Support\Collection\DeliveredBy;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -223,7 +222,7 @@ final class RegisterCollectionBlock
                         ]);
                     }
 
-                    $pendingByInvoice = $this->pendingAmountsByInvoice($normalizedIds, $tenantId);
+                    $pendingByInvoice = app(PendingCollectionQuery::class)->amountsByInvoice($normalizedIds, $tenantId);
 
                     foreach ($pendingByInvoice as $pendingAmount) {
                         if ($pendingAmount > 0.000001) {
@@ -410,7 +409,7 @@ final class RegisterCollectionBlock
             ]);
         }
 
-        $pendingAmount = $this->pendingAmountsByInvoice([$invoice->id], $tenantId)[$invoice->id] ?? 0.0;
+        $pendingAmount = app(PendingCollectionQuery::class)->amountsByInvoice([$invoice->id], $tenantId)[$invoice->id] ?? 0.0;
         $available = bcsub($balance, $this->moneyString($pendingAmount), 6);
 
         if (bccomp($amount, $available, 6) > 0) {
@@ -418,69 +417,6 @@ final class RegisterCollectionBlock
                 'amount' => 'El monto supera el saldo disponible tras los cobros pendientes de esta factura.',
             ]);
         }
-    }
-
-    /**
-     * Importes de cobros aún no conciliados por factura: pendientes o aceptados
-     * automáticamente sin DocNum. Usa las líneas del bloque y, para registros
-     * anteriores a ellas, la factura principal del evento.
-     *
-     * @param  list<string>  $invoiceIds
-     * @return array<string, float>
-     */
-    private function pendingAmountsByInvoice(array $invoiceIds, string $tenantId): array
-    {
-        $amounts = array_fill_keys($invoiceIds, 0.0);
-
-        $condition = function (Builder $query) use ($tenantId): void {
-            $query->where('collection_events.tenant_id', $tenantId)
-                ->where(function (Builder $query): void {
-                    $query->where('collection_events.status', CollectionStatus::Pending->value)
-                        ->orWhere(function (Builder $query): void {
-                            $query->where('collection_events.status', CollectionStatus::Accepted->value)
-                                ->whereNull('collection_events.erp_docnum');
-                        });
-                });
-        };
-
-        $lineRows = CollectionEventInvoice::query()
-            ->withoutGlobalScope('tenant')
-            ->where('collection_event_invoices.tenant_id', $tenantId)
-            ->whereIn('collection_event_invoices.invoice_id', $invoiceIds)
-            ->whereHas('collectionEvent', $condition)
-            ->selectRaw('collection_event_invoices.invoice_id AS invoice_id, SUM(collection_event_invoices.amount) AS total')
-            ->groupBy('collection_event_invoices.invoice_id')
-            ->get();
-
-        foreach ($lineRows as $row) {
-            $attributes = $row->getAttributes();
-            $invoiceId = $attributes['invoice_id'] ?? null;
-
-            if (is_string($invoiceId) && $invoiceId !== '') {
-                $amounts[$invoiceId] = (float) ($attributes['total'] ?? 0);
-            }
-        }
-
-        $fallbackRows = CollectionEvent::query()
-            ->withoutGlobalScope('tenant')
-            ->where('collection_events.tenant_id', $tenantId)
-            ->whereIn('collection_events.invoice_id', $invoiceIds)
-            ->whereDoesntHave('invoiceLines')
-            ->where($condition)
-            ->selectRaw('collection_events.invoice_id AS invoice_id, SUM(collection_events.amount) AS total')
-            ->groupBy('collection_events.invoice_id')
-            ->get();
-
-        foreach ($fallbackRows as $row) {
-            $attributes = $row->getAttributes();
-            $invoiceId = $attributes['invoice_id'] ?? null;
-
-            if (is_string($invoiceId) && $invoiceId !== '') {
-                $amounts[$invoiceId] = ($amounts[$invoiceId] ?? 0.0) + (float) ($attributes['total'] ?? 0);
-            }
-        }
-
-        return $amounts;
     }
 
     /**

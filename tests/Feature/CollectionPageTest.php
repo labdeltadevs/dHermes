@@ -178,6 +178,8 @@ it('registers a collection from the create page', function () {
     Livewire::test('pages::collection-create', ['invoice' => $invoice->id])
         ->assertOk()
         ->assertSee($invoice->number)
+        ->assertSet('showConfirmation', true)
+        ->assertSee('Datos del cobro')
         ->set('amount', '400')
         ->set('kind', CollectionKind::Partial->value)
         ->set('paymentMethod', PaymentMethod::DepositTransfer->value)
@@ -520,7 +522,9 @@ it('opens the create collection modal for sellers', function () {
         ->call('openCreateModal')
         ->assertSet('showCreateModal', true)
         ->assertSee('Registrar cobro')
-        ->assertSee('Selecciona una factura');
+        ->assertSee('Selecciona una o varias facturas')
+        ->assertSee('Continuar')
+        ->assertDontSee('Confirmo que los datos del cobro son correctos');
 });
 
 it('does not show the create button to roles that cannot sell', function () {
@@ -559,6 +563,7 @@ it('dispatches collection-created when saving from the embedded form', function 
         ->set('paymentMethod', PaymentMethod::Cash->value)
         ->set('collectedOn', now()->toDateString())
         ->set('confirmed', true)
+        ->set('duplicateConfirmed', true)
         ->call('save')
         ->assertHasNoErrors()
         ->assertDispatched('collection-created')
