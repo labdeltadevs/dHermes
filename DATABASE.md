@@ -39,6 +39,7 @@ Esta versión no envía cobros al ERP. El administrador revisa cada cobro inform
 | `receipts` | `ORCT` | Complemento externo |
 | `receipt_applications` | `RCT2` (`InvType = '13'`) | Complemento externo |
 | `collection_events` | Operación dHermes | Aplicación |
+| `collection_event_invoices` | Operación dHermes | Aplicación |
 | `cash_sessions` | Operación dHermes | Aplicación |
 | `cash_session_items` | Operación dHermes | Aplicación |
 | `verification_codes` | Operación dHermes | Aplicación |
@@ -201,7 +202,7 @@ Cobro registrado por un vendedor o cobrador.
 | Columna | Tipo | NULL | Default |
 |---|---|---|---|
 | `tenant_id` | `UUID` FK `tenants` | No | — |
-| `invoice_id` | `UUID` FK `invoices` | No | — |
+| `invoice_id` | `UUID` FK `invoices` | Sí, solo flash | — | Factura principal del bloque (primera por vencimiento, número e id); nula únicamente en cobros flash |
 | `seller_user_id` | `UUID` FK `users` | No | — |
 | `delivered_by_user_id` | `UUID` FK `users` | Sí | — | Usuario par (misma empresa y ciudad que quien registra) que entregó el pedido; `nullOnDelete` |
 | `amount` | `NUMERIC(19,6)` | No | — |
@@ -210,6 +211,7 @@ Cobro registrado por un vendedor o cobrador.
 | `payment_method` | `cash`, `qr`, `deposit_transfer`, `check`, `other` | No | — |
 | `collected_on` | `DATE` | No | — |
 | `kind` | `full`, `partial` | No | — |
+| `verification_version` | `SMALLINT` | No | `1` | `2` en cobros regulares nuevos: la firma incluye la composición del bloque |
 | `status` | `VARCHAR(64)` | No | `pending` |
 | `erp_docnum` | `VARCHAR(32)` | Sí | — |
 | `reviewed_by` | `UUID` FK `users` | Sí | — |
@@ -228,6 +230,24 @@ Cobro registrado por un vendedor o cobrador.
 **Historia de estados:** El flujo `matched → verified` fue reemplazado por `erp_docnum` + revisión administrativa. Los estados legacy (`matched`, `verified`, `registered`, `discrepancy`) ya no son válidos en nuevos registros; solo `pending`, `accepted`, `rejected`, `cancelled` son estados activos.
 
 `erp_docnum` es obligatorio a nivel de aplicación al aceptar un cobro, debe ser numérico y es único por empresa. El índice único `(tenant_id, erp_docnum)` permite múltiples valores nulos. `reviewed_by`, `reviewed_at` y `rejection_reason` registran la revisión del administrador o supervisor.
+
+**Bloques de facturas:** un cobro regular es un único pago (un correlativo, un QR, un voucher, un comprobante, un DocNum y un ítem de arqueo). `amount` es el total del bloque y equivale a la suma de sus líneas en `collection_event_invoices`. Con dos o más facturas el cobro es siempre `full`, todas las facturas pertenecen al mismo cliente y a la misma moneda, y cada línea cobra el saldo completo de su factura; con una sola factura se mantiene el flujo total/parcial existente. `local_amount` es a nivel de bloque: si la moneda del bloque es la moneda local de la empresa el servidor lo iguala al total, y si es moneda extranjera se guarda el importe local indicado sin prorratear por factura. Los registros históricos recibieron una única línea por su factura principal.
+
+**Versiones de firma:** `verification_version = 1` usa el payload histórico con el escalar `invoice_id` (incluye los cobros flash). `verification_version = 2` se usa en los cobros regulares nuevos y firma `version`, el total y la lista ordenada de líneas (`invoice_id` + `amount`); los códigos v1 ya emitidos siguen siendo válidos.
+
+### 4.9.1 `collection_event_invoices`
+
+Líneas de factura de un cobro regular. Una fila por factura incluida en el bloque.
+
+| Columna | Tipo | NULL | Default |
+|---|---|---|---|
+| `tenant_id` | `UUID` FK `tenants` | No | — |
+| `collection_event_id` | `UUID` FK `collection_events` | No | — |
+| `invoice_id` | `UUID` FK `invoices` | No | — |
+| `amount` | `NUMERIC(19,6)` | No | — |
+| `position` | `INTEGER` | No | `1` |
+
+Restricción única `(tenant_id, collection_event_id, invoice_id)` y FK compuestas `(tenant_id, collection_event_id)` y `(tenant_id, invoice_id)`. `position` conserva el orden canónico de selección (vencimiento, número e `id`); la primera línea corresponde a `collection_events.invoice_id`.
 
 ### 4.10 `cash_sessions`
 
@@ -375,6 +395,7 @@ El complemento debe:
 3. La verificación busca el código sin el global scope de tenant, fija el tenant del código y recalcula el HMAC del registro.
 4. Resultados: `valid`, `tampered` (firma no coincide), `revoked` (`revoked_at` no nulo) o `not_found` (404).
 5. Cambiar cualquier campo firmado invalida el comprobante.
+6. En cobros con `verification_version = 2` la firma cubre además la lista de facturas y el importe de cada línea; los comprobantes v1 se recalculan con su payload histórico.
 
 ## 8. Pruebas
 

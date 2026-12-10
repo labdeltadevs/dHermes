@@ -675,8 +675,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                 <tbody>
                                     @foreach ($group['events'] as $event)
                                         @php
-                                            $invoiceNumber =
-                                                $event->invoice?->number ?? ($event->flash_invoice_number ?? '—');
+                                            $invoiceNumber = $event->blockInvoiceNumbers() ?: '—';
                                             $cardCode =
                                                 $event->invoice?->customer?->cardcode ??
                                                 ($event->flash_cardcode ?? '—');

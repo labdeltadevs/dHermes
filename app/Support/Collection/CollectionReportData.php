@@ -4,6 +4,7 @@ namespace App\Support\Collection;
 
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
+use App\Models\CollectionEventInvoice;
 use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Receipt;
@@ -162,6 +163,7 @@ final class CollectionReportData
     /**
      * Resuelve la lista de facturas (NumAtCard) de cada cobro:
      * - cobro flash: el texto ingresado por el vendedor (separado por comas);
+     * - bloque de varias facturas: todas sus líneas;
      * - cobro conciliado: todas las facturas aplicadas al recibo del ERP;
      * - resto: la factura propia del cobro.
      *
@@ -177,6 +179,12 @@ final class CollectionReportData
 
             if ($flash !== '') {
                 $numbers[$event->id] = self::normalizeInvoiceList($flash);
+            }
+        }
+
+        foreach (self::blockInvoiceNumbers($events) as $eventId => $blockNumbers) {
+            if (! isset($numbers[$eventId])) {
+                $numbers[$eventId] = $blockNumbers;
             }
         }
 
@@ -263,6 +271,58 @@ final class CollectionReportData
         }
 
         return $numbers;
+    }
+
+    /**
+     * Números de factura de los bloques de varias líneas, indexados por evento.
+     *
+     * @param  Collection<int, CollectionEvent>  $events
+     * @return array<string, string>
+     */
+    private static function blockInvoiceNumbers(Collection $events): array
+    {
+        $result = [];
+        $withoutLines = [];
+
+        foreach ($events as $event) {
+            if ($event->relationLoaded('invoiceLines')) {
+                $lines = $event->invoiceLines;
+
+                if ($lines->count() > 1) {
+                    $result[$event->id] = $lines
+                        ->map(fn (CollectionEventInvoice $line): string => (string) $line->invoice->number)
+                        ->filter(fn (string $number): bool => $number !== '')
+                        ->implode(', ');
+                }
+
+                continue;
+            }
+
+            $withoutLines[] = $event;
+        }
+
+        if ($withoutLines === []) {
+            return $result;
+        }
+
+        $lines = CollectionEventInvoice::query()
+            ->with('invoice:id,number')
+            ->whereIn('collection_event_id', collect($withoutLines)->pluck('id')->all())
+            ->orderBy('collection_event_id')
+            ->orderBy('position')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($lines->groupBy('collection_event_id') as $eventId => $group) {
+            if ($group->count() > 1) {
+                $result[(string) $eventId] = $group
+                    ->map(fn (CollectionEventInvoice $line): string => (string) $line->invoice->number)
+                    ->filter(fn (string $number): bool => $number !== '')
+                    ->implode(', ');
+            }
+        }
+
+        return $result;
     }
 
     private static function normalizeInvoiceList(string $value): string

@@ -31,6 +31,16 @@ class ExportPolicy
             && $this->hasPermission($user, $export, Permission::CollectionsView);
     }
 
+    /**
+     * Solo el dueño del pedido puede volver a encolar su exportación fallida,
+     * y sigue necesitando acceso vigente a la empresa que la originó.
+     */
+    public function retry(User $user, Export $export): bool
+    {
+        return $export->user_id === $user->id
+            && $this->hasPermission($user, $export, Permission::CollectionsView);
+    }
+
     public function delete(User $user, Export $export): bool
     {
         return false;

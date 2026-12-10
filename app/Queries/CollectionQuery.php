@@ -26,6 +26,7 @@ final class CollectionQuery
         $query = CollectionEvent::query()->with([
             'invoice.customer',
             'invoice.salesRep',
+            'invoiceLines.invoice',
             'seller',
             'deliveredBy:id,name',
             'reviewedBy:id,name',
@@ -60,6 +61,15 @@ final class CollectionQuery
                     ->orWhereLike('flash_cardcode', '%'.$search.'%')
                     ->orWhereLike('flash_customer_name', '%'.$search.'%')
                     ->orWhereHas('invoice', function (Builder $invoice) use ($search): void {
+                        $invoice->where(function (Builder $invoice) use ($search): void {
+                            $invoice->whereLike('number', '%'.$search.'%')
+                                ->orWhereLike('docentry', '%'.$search.'%')
+                                ->orWhereHas('customer', fn (Builder $customer): Builder => $customer
+                                    ->whereLike('name', '%'.$search.'%')
+                                    ->orWhereLike('cardcode', '%'.$search.'%'));
+                        });
+                    })
+                    ->orWhereHas('invoiceLines.invoice', function (Builder $invoice) use ($search): void {
                         $invoice->where(function (Builder $invoice) use ($search): void {
                             $invoice->whereLike('number', '%'.$search.'%')
                                 ->orWhereLike('docentry', '%'.$search.'%')

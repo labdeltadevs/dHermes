@@ -16,16 +16,19 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withSchedule(function (Schedule $schedule): void {
         // En hosting compartido el cron ejecuta `schedule:run` cada minuto. El
-        // worker sondea la cola cada segundo durante 55 s y luego sale, así un
-        // pedido se recoge en pocos segundos sin proceso permanente.
+        // worker solo vive mientras haya trabajo o hasta 20 s de gracia con la
+        // cola vacía, así un proceso muerto no bloquea la cola por 24 horas:
+        // el mutex expira a los 5 minutos.
         $schedule->command('queue:work', [
-            '--queue' => 'exports',
+            '--queue' => 'exports,default',
             '--sleep' => 1,
-            '--max-time' => 55,
+            '--stop-when-empty-for' => 20,
+            '--max-time' => 50,
             '--tries' => 3,
             '--timeout' => 90,
-        ])->everyMinute()->withoutOverlapping();
+        ])->everyMinute()->withoutOverlapping(5);
 
+        $schedule->command('exports:recover')->everyTenMinutes()->withoutOverlapping(5);
         $schedule->command('exports:prune')->daily();
         $schedule->command('notifications:purge')->daily();
     })

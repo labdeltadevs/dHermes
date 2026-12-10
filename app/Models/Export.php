@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Archivo generado en segundo plano (colas) para su posterior descarga.
@@ -97,6 +98,20 @@ class Export extends Model
     public function hasExpired(): bool
     {
         return $this->expires_at !== null && $this->expires_at->isPast();
+    }
+
+    /**
+     * ¿Sigue existiendo el job de esta exportación en la tabla de colas? El
+     * payload serializado de GenerateExport incluye el id de la exportación.
+     * Sin fila ya no hay worker que la recoja: quedó abandonada.
+     */
+    public function hasPendingJob(): bool
+    {
+        $table = (string) config('queue.connections.database.table', 'jobs');
+
+        return DB::table($table === '' ? 'jobs' : $table)
+            ->where('payload', 'like', '%'.$this->id.'%')
+            ->exists();
     }
 
     /**

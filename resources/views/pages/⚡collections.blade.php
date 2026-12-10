@@ -569,8 +569,8 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                             <dd class="mt-0.5 font-mono text-xs font-semibold text-ink">{{ $cancelEvent->number_code ?? '—' }}</dd>
                         </div>
                         <div>
-                            <dt class="text-xs font-medium text-muted">Factura</dt>
-                            <dd class="mt-0.5 font-semibold text-ink">{{ $cancelEvent->invoice?->number ?? $cancelEvent->flash_invoice_number ?? '—' }}</dd>
+                            <dt class="text-xs font-medium text-muted">{{ $cancelEvent->isBlock() ? 'Facturas' : 'Factura' }}</dt>
+                            <dd class="mt-0.5 break-words font-semibold text-ink">{{ $cancelEvent->blockInvoiceNumbers() ?: '—' }}</dd>
                         </div>
                         <div>
                             <dt class="text-xs font-medium text-muted">Cliente</dt>
@@ -672,9 +672,9 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                     </dd>
                 </div>
                 <div>
-                    <dt class="text-xs font-medium text-muted">Factura</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->invoice?->number ?? $actionEvent->flash_invoice_number ?? '—' }}</dd>
-                    <dd class="font-mono text-[11px] text-black/40">{{ $actionEvent->invoice?->docentry ?? ($actionEvent->isFlash() ? 'Cobro flash' : '—') }}</dd>
+                    <dt class="text-xs font-medium text-muted">{{ $actionEvent->isBlock() ? 'Facturas' : 'Factura' }}</dt>
+                    <dd class="mt-0.5 break-words font-semibold text-ink">{{ $actionEvent->blockInvoiceNumbers() ?: '—' }}</dd>
+                    <dd class="font-mono text-[11px] text-black/40">{{ $actionEvent->isBlock() ? $actionEvent->blockInvoiceCount().' facturas del bloque' : ($actionEvent->invoice?->docentry ?? ($actionEvent->isFlash() ? 'Cobro flash' : '—')) }}</dd>
                 </div>
                 <div>
                     <dt class="text-xs font-medium text-muted">Cliente</dt>
@@ -924,8 +924,10 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                             $canCancel = auth()->user()->can('cancel', $event);
                             $showReview = $isApprover && $event->status === CollectionStatus::Pending;
                             $showDocnum = $isApprover && $event->status === CollectionStatus::Accepted && $event->erp_docnum === null;
-                            $invoiceNumber = $event->invoice?->number ?? $event->flash_invoice_number;
-                            $invoiceReference = $event->invoice?->docentry ?? ($event->isFlash() ? 'Cobro flash' : null);
+                            $invoiceNumber = $event->blockInvoiceSummary();
+                            $invoiceReference = $event->isBlock()
+                                ? $event->blockInvoiceCount().' facturas'
+                                : ($event->invoice?->docentry ?? ($event->isFlash() ? 'Cobro flash' : null));
                             $customerName = $event->invoice?->customer?->name ?? $event->flash_customer_name;
                             $customerCardcode = $event->invoice?->customer?->cardcode ?? $event->flash_cardcode;
                             $initial = mb_strtoupper(mb_substr($customerName ?? '—', 0, 1));
@@ -1113,7 +1115,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                 <div class="flex items-start justify-between gap-3">
                     <div class="min-w-0">
                         <p class="truncate text-sm font-semibold text-ink">{{ $event->invoice?->customer?->name ?? $event->flash_customer_name ?? '—' }}</p>
-                        <p class="mt-0.5 text-xs text-muted">{{ $event->invoice?->number ?? $event->flash_invoice_number ?? '—' }} ·
+                        <p class="mt-0.5 text-xs text-muted">{{ $event->blockInvoiceSummary() }} ·
                             {{ $event->invoice?->customer?->cardcode ?? $event->flash_cardcode ?? '' }}</p>
                         <p class="mt-0.5 font-mono text-[11px] text-black/40">{{ $event->number_code ?? '—' }}</p>
                     </div>

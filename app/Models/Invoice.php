@@ -109,6 +109,14 @@ class Invoice extends Model
     }
 
     /**
+     * @return HasMany<CollectionEventInvoice, $this>
+     */
+    public function collectionEventLines(): HasMany
+    {
+        return $this->hasMany(CollectionEventInvoice::class);
+    }
+
+    /**
      * @return HasMany<ReceiptApplication, $this>
      */
     public function applications(): HasMany

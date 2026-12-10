@@ -126,7 +126,7 @@ final class CashSessionQuery
             ->where('currency', $session->currency)
             ->where('status', CollectionStatus::Pending)
             ->whereDoesntHave('cashSessionItems')
-            ->with(['invoice.customer'])
+            ->with(['invoice.customer', 'invoiceLines.invoice'])
             ->orderByDesc('collected_on')
             ->orderBy('id')
             ->limit(100)

@@ -19,7 +19,10 @@ use Illuminate\Validation\ValidationException;
  */
 final class RequestExport
 {
-    public function __construct(private readonly AuditLogger $audit) {}
+    public function __construct(
+        private readonly AuditLogger $audit,
+        private readonly RequeueExport $requeue,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $filters
@@ -40,6 +43,8 @@ final class RequestExport
         $repeated = $pending->first(fn (Export $export): bool => $export->matchesFilters($filters));
 
         if ($repeated instanceof Export) {
+            $this->recoverAbandoned($repeated, $actor);
+
             return $repeated;
         }
 
@@ -75,5 +80,35 @@ final class RequestExport
         GenerateExport::dispatch($export->id);
 
         return $export;
+    }
+
+    /**
+     * Una exportación repetida que lleva tiempo en cola y ya no tiene job no
+     * la va a recoger ningún worker: se reencola una sola vez en lugar de
+     * devolverla tal cual y bloquear al usuario hasta agotar sus cupos.
+     */
+    private function recoverAbandoned(Export $export, User $actor): void
+    {
+        if ($export->status !== ExportStatus::Queued) {
+            return;
+        }
+
+        $createdAt = $export->created_at;
+
+        if ($createdAt === null) {
+            return;
+        }
+
+        $graceMinutes = max(1, (int) config('exports.recover_grace_minutes', 3));
+
+        if (! $createdAt->lt(now()->subMinutes($graceMinutes))) {
+            return;
+        }
+
+        if ($export->hasPendingJob()) {
+            return;
+        }
+
+        $this->requeue->handle($export, $actor, 'requested_again');
     }
 }

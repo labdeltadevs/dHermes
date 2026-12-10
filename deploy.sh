@@ -12,8 +12,16 @@ REPO_DIR="/home/u2499-actzgs2pbre2/www/dhermes.laboratoriosdelta.net"
 
 LOG_DIR="$REPO_DIR/storage/logs"
 LOG_FILE="$LOG_DIR/deploy.log"
+ERROR_FILE="$LOG_DIR/deploy-error.log"
+LOG_MAX_BYTES=$((2 * 1024 * 1024))
+LOG_TAIL_LINES=60
 
 mkdir -p "$LOG_DIR"
+
+# Una sola generación anterior: el log nunca crece sin límite.
+if [ -f "$LOG_FILE" ] && [ "$(wc -c <"$LOG_FILE" | tr -d ' ')" -gt "$LOG_MAX_BYTES" ]; then
+    mv -f "$LOG_FILE" "$LOG_FILE.1"
+fi
 
 # ------------------------ Funciones ----------------------------
 
@@ -21,14 +29,37 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
 }
 
+# Ejecuta un paso sin volcar su salida al log (Composer escribe el progreso
+# línea por línea y eso inflaba deploy.log cientos de MB). Si el paso falla,
+# el detalle completo queda en deploy-error.log y solo la cola en deploy.log.
 run() {
-    log "Iniciando: $1"
+    local label="$1"
+    local started=$SECONDS
+    local tmp="$LOG_DIR/.deploy-step.$$.log"
+    local status=0
 
     shift
 
-    "$@" >>"$LOG_FILE" 2>&1
+    log "Iniciando: $label"
 
-    log "Finalizado: $1"
+    "$@" >"$tmp" 2>&1 || status=$?
+
+    if [ "$status" -eq 0 ]; then
+        # La salida corta sí aporta (migraciones, enlaces); la larga no.
+        if [ -s "$tmp" ] && [ "$(wc -c <"$tmp" | tr -d ' ')" -le 4096 ]; then
+            sed 's/^/    /' "$tmp" >>"$LOG_FILE"
+        fi
+
+        log "Finalizado: $label ($((SECONDS - started))s)"
+        rm -f "$tmp"
+    else
+        log "ERROR: $label (código $status)"
+        tail -n 2000 "$tmp" >"$ERROR_FILE"
+        tail -n "$LOG_TAIL_LINES" "$tmp" | sed 's/^/    /' >>"$LOG_FILE"
+        rm -f "$tmp"
+
+        return "$status"
+    fi
 }
 
 # ------------------------ Inicio -------------------------------
@@ -53,7 +84,7 @@ run "Update App Version" \
     bash -c 'VER=$(git rev-parse --short HEAD); if grep -q "^APP_VERSION=" .env; then sed -i "s/^APP_VERSION=.*/APP_VERSION=$VER/" .env; else sed -i "\$a APP_VERSION=$VER" .env; fi; echo "Version desplegada: $VER"'
 
 run "Composer Install" \
-    composer install --no-dev --optimize-autoloader
+    composer install --no-dev --optimize-autoloader --no-progress --no-interaction --no-ansi
 
 # run "NPM CI" \
 #     npm ci
@@ -88,6 +119,15 @@ run "Permisos (backfill idempotente)" \
 run "Clear Cache" \
     php artisan optimize:clear
 
+# optimize:clear no limpia cache_locks: un mutex de schedule pegado detendría
+# el worker de la cola hasta 24 horas. queue:restart hace salir limpio a
+# cualquier worker vivo antes del nuevo código.
+run "Queue Restart" \
+    php artisan queue:restart
+
+run "Clear Schedule Mutex" \
+    php artisan schedule:clear-cache
+
 run "Storage Patch" \
     php artisan storage:unlink && rm -rf "$REPO_DIR/public/storage" && php artisan storage:link
 
@@ -101,10 +141,6 @@ run "Permissions" \
 
 run "Make Cache" \
     php artisan optimize
-
-# Descomentar si se utilizan colas
-# run "Queue Restart" \
-#     php artisan queue:restart
 
 log "Deploy concluido correctamente."
 log "============================================================"

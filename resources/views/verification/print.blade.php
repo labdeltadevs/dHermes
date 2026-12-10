@@ -291,11 +291,16 @@
                         class="v">{{ $subject->collected_on?->format('d/m/Y') ?? '—' }}</span></div>
             </div>
             <div class="cols">
-                <div class="col"><span class="l">Factura</span><span
-                        class="v">{{ $subject->invoice?->number ?? $subject->flash_invoice_number ?? '—' }}</span>
+                <div class="col"><span class="l">{{ $subject->isBlock() ? 'Facturas' : 'Factura' }}</span><span
+                        class="v">{{ $subject->blockInvoiceNumbers() ?: '—' }}</span>
                 </div>
                 <div class="col"><span class="l">DocEntry</span><span
-                        class="v">{{ $subject->invoice?->docentry ?? ($subject->isFlash() ? 'Cobro flash' : '—') }}</span></div>
+                        class="v">@if ($subject->isBlock())
+                                {{ $subject->invoice?->docentry }} +{{ $subject->blockInvoiceCount() - 1 }} más
+                            @else
+                                {{ $subject->invoice?->docentry ?? ($subject->isFlash() ? 'Cobro flash' : '—') }}
+                            @endif
+                        </span></div>
             </div>
             <div class="cols">
                 <div class="col"><span class="l">Doc. ERP</span><span

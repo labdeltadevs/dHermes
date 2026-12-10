@@ -19,4 +19,16 @@ return [
 
     'max_pending_per_user' => (int) env('EXPORTS_MAX_PENDING', 3),
 
+    /*
+    | Minutos de tolerancia antes de considerar una exportación en cola como
+    | abandonada (sin job en la tabla `jobs`). La recuperación la reencola.
+    */
+    'recover_grace_minutes' => (int) env('EXPORTS_RECOVER_GRACE', 3),
+
+    /*
+    | Minutos sin movimiento para considerar interrumpida una exportación que
+    | quedó en «Generando». La recuperación la pasa a fallida.
+    */
+    'stale_processing_minutes' => (int) env('EXPORTS_STALE_PROCESSING', 15),
+
 ];

@@ -1,9 +1,11 @@
 <?php
 
+use App\Actions\Export\RequeueExport;
 use App\Enums\ExportStatus;
 use App\Models\Export;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -18,6 +20,25 @@ new #[Layout('layouts.app')] #[Title('Mis exportaciones')] class extends Compone
     public function updatedStatus(): void
     {
         $this->resetPage();
+    }
+
+    public function retry(string $exportId): void
+    {
+        $user = auth()->user();
+
+        abort_unless($user instanceof User, 403);
+
+        $export = Export::query()->findOrFail($exportId);
+
+        Gate::forUser($user)->authorize('retry', $export);
+
+        if ($export->status !== ExportStatus::Failed) {
+            return;
+        }
+
+        app(RequeueExport::class)->handle($export, $user, 'manual');
+
+        session()->flash('status', 'Exportación reenviada a la cola.');
     }
 
     public function render()
@@ -144,6 +165,13 @@ new #[Layout('layouts.app')] #[Title('Mis exportaciones')] class extends Compone
                                 <a href="{{ route('exports.download', $export->id) }}" class="btn btn-dark btn-sm">
                                     Descargar
                                 </a>
+                            @endif
+
+                            @if ($export->status === ExportStatus::Failed)
+                                <button type="button" wire:click="retry('{{ $export->id }}')"
+                                    class="btn btn-outline btn-sm" wire:loading.attr="disabled">
+                                    Reintentar
+                                </button>
                             @endif
                         </div>
                     </li>

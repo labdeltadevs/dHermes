@@ -30,7 +30,7 @@ final class VerificationPrintController extends Controller
         $subject = $verificationCode->verifiable;
 
         if ($subject instanceof CollectionEvent) {
-            $subject->loadMissing(['invoice.customer']);
+            $subject->loadMissing(['invoice.customer', 'invoiceLines.invoice']);
         }
 
         $publicUrl = route('verification.show', $code);

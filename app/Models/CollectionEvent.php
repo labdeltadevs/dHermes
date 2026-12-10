@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 
 /**
  * @property string $id
@@ -31,6 +32,7 @@ use Illuminate\Support\Carbon;
  * @property PaymentMethod $payment_method
  * @property Carbon $collected_on
  * @property CollectionKind $kind
+ * @property int $verification_version
  * @property CollectionStatus $status
  * @property int|null $number
  * @property string|null $number_code
@@ -62,6 +64,7 @@ use Illuminate\Support\Carbon;
     'payment_method',
     'collected_on',
     'kind',
+    'verification_version',
     'status',
     'number',
     'number_code',
@@ -94,6 +97,7 @@ class CollectionEvent extends Model implements Verifiable
             'payment_method' => PaymentMethod::class,
             'collected_on' => 'date',
             'kind' => CollectionKind::class,
+            'verification_version' => 'integer',
             'status' => CollectionStatus::class,
             'reviewed_at' => 'datetime',
             'proof_size' => 'integer',
@@ -135,6 +139,18 @@ class CollectionEvent extends Model implements Verifiable
     }
 
     /**
+     * Líneas de factura del cobro, en el orden elegido al registrar el bloque.
+     *
+     * @return HasMany<CollectionEventInvoice, $this>
+     */
+    public function invoiceLines(): HasMany
+    {
+        return $this->hasMany(CollectionEventInvoice::class)
+            ->orderBy('position')
+            ->orderBy('id');
+    }
+
+    /**
      * @return HasMany<CashSessionItem, $this>
      */
     public function cashSessionItems(): HasMany
@@ -147,8 +163,111 @@ class CollectionEvent extends Model implements Verifiable
         return $this->invoice_id === null;
     }
 
+    public function isBlock(): bool
+    {
+        return $this->blockInvoiceCount() > 1;
+    }
+
+    public function blockInvoiceCount(): int
+    {
+        $lineCount = $this->relationLoaded('invoiceLines')
+            ? $this->invoiceLines->count()
+            : $this->invoiceLines()->count();
+
+        return max($lineCount, $this->invoice_id !== null ? 1 : 0);
+    }
+
+    /**
+     * Números de factura del bloque (o la factura principal / el texto flash).
+     */
+    public function blockInvoiceNumbers(): string
+    {
+        $lines = $this->invoiceLinesForDisplay();
+
+        if ($lines->isNotEmpty()) {
+            return $lines
+                ->map(fn (CollectionEventInvoice $line): string => (string) $line->invoice->number)
+                ->filter(fn (string $number): bool => $number !== '')
+                ->implode(', ');
+        }
+
+        return $this->invoice_id !== null
+            ? (string) $this->invoice->number
+            : (string) ($this->flash_invoice_number ?? '');
+    }
+
+    /**
+     * Resumen corto para listados: primera factura y cantidad adicional.
+     */
+    public function blockInvoiceSummary(): string
+    {
+        $lines = $this->invoiceLinesForDisplay();
+
+        $first = $lines->isNotEmpty()
+            ? (string) $lines->first()->invoice->number
+            : ($this->invoice_id !== null
+                ? (string) $this->invoice->number
+                : (string) ($this->flash_invoice_number ?? ''));
+
+        if ($first === '') {
+            return '—';
+        }
+
+        $count = $this->blockInvoiceCount();
+
+        return $count > 1 ? $first.' +'.($count - 1).' más' : $first;
+    }
+
+    /**
+     * @return Collection<int, CollectionEventInvoice>
+     */
+    public function invoiceLinesForDisplay(): Collection
+    {
+        if ($this->relationLoaded('invoiceLines')) {
+            return $this->invoiceLines;
+        }
+
+        return $this->invoiceLines()->with('invoice:id,number,docentry')->get();
+    }
+
     public function verificationPayload(): array
     {
+        if ((int) $this->verification_version >= 2) {
+            $lines = $this->relationLoaded('invoiceLines')
+                ? $this->invoiceLines
+                : $this->invoiceLines()->get();
+
+            /** @var list<array{invoice_id: string, amount: string}> $invoices */
+            $invoices = $lines
+                ->sortBy('invoice_id')
+                ->map(fn (CollectionEventInvoice $line): array => [
+                    'invoice_id' => (string) $line->invoice_id,
+                    'amount' => (string) $line->amount,
+                ])
+                ->values()
+                ->all();
+
+            if ($invoices === [] && $this->invoice_id !== null) {
+                $invoices = [[
+                    'invoice_id' => (string) $this->invoice_id,
+                    'amount' => (string) $this->amount,
+                ]];
+            }
+
+            return [
+                'type' => 'collection_event',
+                'version' => 2,
+                'id' => $this->id,
+                'tenant_id' => $this->tenant_id,
+                'seller_user_id' => $this->seller_user_id,
+                'amount' => $this->amount,
+                'currency' => $this->currency,
+                'collected_on' => $this->collected_on->toDateString(),
+                'kind' => $this->kind->value,
+                'invoices' => $invoices,
+            ];
+        }
+
         return [
             'type' => 'collection_event',
             'id' => $this->id,

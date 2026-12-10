@@ -31,6 +31,7 @@ class CollectionEventFactory extends Factory
             'payment_method' => PaymentMethod::Cash,
             'collected_on' => now()->toDateString(),
             'kind' => CollectionKind::Partial,
+            'verification_version' => 1,
             'status' => CollectionStatus::Pending,
             'erp_docnum' => null,
             'reviewed_by' => null,

@@ -14,6 +14,9 @@ use App\Models\Invoice;
 use App\Models\SalesRep;
 use App\Notifications\ExportFailed;
 use App\Notifications\ExportReady;
+use Illuminate\Console\Scheduling\Event;
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -318,14 +321,248 @@ it('prunes expired exports and their files but keeps fresh ones', function () {
         ->and(Storage::disk('exports')->exists((string) $fresh->path))->toBeTrue();
 });
 
-it('schedules the exports worker to poll every second within a bounded window', function () {
+it('re-queues a queued export whose job no longer exists', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+        'created_at' => now()->subMinutes(10),
+    ]);
+
+    $this->artisan('exports:recover')->assertExitCode(0);
+
+    expect($export->fresh()->status)->toBe(ExportStatus::Queued);
+
+    Queue::assertPushed(GenerateExport::class, fn (GenerateExport $job): bool => $job->exportId === $export->id);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.requeued',
+        'entity_id' => $export->id,
+    ]);
+});
+
+it('does not re-queue a fresh queued export within the grace period', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+        'created_at' => now()->subMinute(),
+    ]);
+
+    $this->artisan('exports:recover')->assertExitCode(0);
+
+    Queue::assertNotPushed(GenerateExport::class);
+});
+
+it('does not duplicate a queued export that still has its job', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+        'created_at' => now()->subMinutes(10),
+    ]);
+
+    DB::table('jobs')->insert([
+        'queue' => 'exports',
+        'payload' => json_encode(['exportId' => $export->id]),
+        'attempts' => 0,
+        'reserved_at' => null,
+        'available_at' => now()->timestamp,
+        'created_at' => now()->timestamp,
+    ]);
+
+    $this->artisan('exports:recover')->assertExitCode(0);
+
+    Queue::assertNotPushed(GenerateExport::class);
+
+    $this->assertDatabaseMissing('audit_events', [
+        'action' => 'export.requeued',
+        'entity_id' => $export->id,
+    ]);
+});
+
+it('marks a stale processing export as failed and keeps a fresh one untouched', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $stale = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Processing,
+        'created_at' => now()->subMinutes(25),
+        'updated_at' => now()->subMinutes(20),
+    ]);
+
+    $fresh = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportXlsx,
+        'status' => ExportStatus::Processing,
+        'created_at' => now()->subMinutes(2),
+        'updated_at' => now()->subMinutes(2),
+    ]);
+
+    $this->artisan('exports:recover')->assertExitCode(0);
+
+    expect($stale->fresh()->status)->toBe(ExportStatus::Failed)
+        ->and($stale->fresh()->error)->toContain('se interrumpió')
+        ->and($fresh->fresh()->status)->toBe(ExportStatus::Processing);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.interrupted',
+        'entity_id' => $stale->id,
+    ]);
+
+    expect($scenario['supervisor']->fresh()->notifications()->where('type', ExportFailed::class)->exists())->toBeTrue();
+});
+
+it('re-queues an abandoned identical pending export when requested again', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $abandoned = Export::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+        'status' => ExportStatus::Queued,
+        'created_at' => now()->subMinutes(10),
+    ]);
+
+    $result = app(RequestExport::class)->handle(
+        $scenario['supervisor'],
+        ExportType::CollectionReportPdf,
+        exportFlowFilters(),
+    );
+
+    expect($result->id)->toBe($abandoned->id)
+        ->and(Export::query()->count())->toBe(1);
+
+    Queue::assertPushed(GenerateExport::class, 1);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.requeued',
+        'entity_id' => $abandoned->id,
+    ]);
+});
+
+it('retries a failed export from the exports page', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = Export::factory()->failed()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::exports')
+        ->call('retry', $export->id)
+        ->assertHasNoErrors();
+
+    expect($export->fresh()->status)->toBe(ExportStatus::Queued)
+        ->and($export->fresh()->error)->toBeNull();
+
+    Queue::assertPushed(GenerateExport::class, 1);
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'export.requeued',
+        'entity_id' => $export->id,
+    ]);
+});
+
+it('forbids retrying an export owned by another user', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = Export::factory()->failed()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+
+    $this->actingAs($scenario['otherSeller']);
+
+    Livewire::test('pages::exports')
+        ->call('retry', $export->id)
+        ->assertForbidden();
+
+    expect($export->fresh()->status)->toBe(ExportStatus::Failed);
+
+    Queue::assertNotPushed(GenerateExport::class);
+});
+
+it('ignores a retry attempt on an export that has not failed', function () {
+    $scenario = exportFlowScenario();
+
+    Queue::fake();
+    Storage::fake('exports');
+
+    $export = Export::factory()->done()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'user_id' => $scenario['supervisor']->id,
+        'type' => ExportType::CollectionReportPdf,
+    ]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::exports')
+        ->call('retry', $export->id)
+        ->assertHasNoErrors();
+
+    expect($export->fresh()->status)->toBe(ExportStatus::Done);
+
+    Queue::assertNotPushed(GenerateExport::class);
+});
+
+it('schedules the exports worker to poll briefly within a bounded window', function () {
     Artisan::call('schedule:list');
 
     $output = Artisan::output();
 
     expect($output)->toContain('queue:work')
-        ->toContain('--queue="exports"')
+        ->toContain('--queue="exports,default"')
         ->toContain('--sleep=1')
-        ->toContain('--max-time=55')
-        ->not->toContain('--stop-when-empty');
+        ->toContain('--stop-when-empty-for=20')
+        ->toContain('--max-time=50')
+        ->toContain('exports:recover')
+        ->not->toContain('--stop-when-empty ');
+
+    $worker = collect(app(Schedule::class)->events())
+        ->first(fn (Event $event): bool => str_contains((string) $event->command, 'queue:work'));
+
+    expect($worker)->not->toBeNull()
+        ->and($worker?->expiresAt)->toBe(5);
 });
