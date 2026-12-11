@@ -54,6 +54,7 @@ final class CollectionReportXlsxGenerator
         'Cobrado por',
         'Ciudad',
         'Método de pago',
+        'Id. voucher',
         'Moneda',
         'Monto',
         'Fecha / hora de registro',
@@ -61,11 +62,11 @@ final class CollectionReportXlsxGenerator
         'Entregado Por',
     ];
 
-    private const DETAIL_WIDTHS = [20, 34, 26, 16, 34, 24, 18, 18, 10, 14, 22, 16, 24];
+    private const DETAIL_WIDTHS = [20, 34, 26, 16, 34, 24, 18, 18, 22, 10, 14, 22, 16, 24];
 
     /**
      * @param  Collection<int, CollectionEvent>  $events
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      * @param  array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}  $headers
      */
     public function generate(Collection $events, array $filters, array $headers): string
@@ -105,7 +106,7 @@ final class CollectionReportXlsxGenerator
     }
 
     /**
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      * @param  array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}  $headers
      */
     private function writeDetail(
@@ -165,20 +166,21 @@ final class CollectionReportXlsxGenerator
             $this->text($sheet, 'F'.$rowNumber, $row['seller']);
             $this->text($sheet, 'G'.$rowNumber, $row['city'] !== '' ? $row['city'] : 'Sin ciudad');
             $this->text($sheet, 'H'.$rowNumber, $row['method_label']);
-            $this->text($sheet, 'I'.$rowNumber, $row['currency']);
+            $this->text($sheet, 'I'.$rowNumber, $row['voucher']);
+            $this->text($sheet, 'J'.$rowNumber, $row['currency']);
 
-            $sheet->setCellValueExplicit('J'.$rowNumber, $row['amount'], DataType::TYPE_NUMERIC);
+            $sheet->setCellValueExplicit('K'.$rowNumber, $row['amount'], DataType::TYPE_NUMERIC);
 
             if ($row['created_at_value'] instanceof DateTimeInterface) {
                 $serial = ExcelDate::PHPToExcel($row['created_at_value']);
 
                 if (is_numeric($serial)) {
-                    $sheet->setCellValueExplicit('K'.$rowNumber, (float) $serial, DataType::TYPE_NUMERIC);
+                    $sheet->setCellValueExplicit('L'.$rowNumber, (float) $serial, DataType::TYPE_NUMERIC);
                 }
             }
 
-            $this->text($sheet, 'L'.$rowNumber, $row['status']);
-            $this->text($sheet, 'M'.$rowNumber, $row['delivered_by']);
+            $this->text($sheet, 'M'.$rowNumber, $row['status']);
+            $this->text($sheet, 'N'.$rowNumber, $row['delivered_by']);
         }
 
         $lastRow = $rowNumber;
@@ -195,12 +197,12 @@ final class CollectionReportXlsxGenerator
             'borders' => ['bottom' => ['borderStyle' => Border::BORDER_HAIR, 'color' => ['rgb' => self::BORDER_SOFT]]],
         ]);
 
-        $sheet->getStyle('J'.$firstRow.':J'.$lastRow)->applyFromArray([
+        $sheet->getStyle('K'.$firstRow.':K'.$lastRow)->applyFromArray([
             'numberFormat' => ['formatCode' => '#,##0.00'],
             'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
         ]);
 
-        $sheet->getStyle('K'.$firstRow.':K'.$lastRow)->applyFromArray([
+        $sheet->getStyle('L'.$firstRow.':L'.$lastRow)->applyFromArray([
             'numberFormat' => ['formatCode' => 'dd/mm/yyyy hh:mm'],
             'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
         ]);
@@ -222,7 +224,7 @@ final class CollectionReportXlsxGenerator
     }
 
     /**
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      * @param  array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}  $headers
      */
     private function writeSummary(
@@ -268,21 +270,23 @@ final class CollectionReportXlsxGenerator
             $row++;
         }
 
-        $row = $this->sectionTitle($sheet, $row + 1, 'Arqueo por método de pago', 4);
-        $row = $this->tableHeader($sheet, $row, ['Moneda', 'Método de pago', 'Cobros', 'Monto']);
+        foreach ($data->arqueoByStatus as $statusSegment) {
+            $row = $this->sectionTitle($sheet, $row + 1, 'Arqueo por método de pago — '.$statusSegment['label'], 4);
+            $row = $this->tableHeader($sheet, $row, ['Moneda', 'Método de pago', 'Cobros', 'Monto']);
 
-        foreach ($data->arqueo as $currencyTotal) {
-            foreach ($currencyTotal['methods'] as $method) {
-                if ($method['count'] === 0) {
-                    continue;
+            foreach ($statusSegment['currencies'] as $currencyTotal) {
+                foreach ($currencyTotal['methods'] as $method) {
+                    if ($method['count'] === 0) {
+                        continue;
+                    }
+
+                    $this->text($sheet, 'A'.$row, $currencyTotal['currency']);
+                    $this->text($sheet, 'B'.$row, $method['label']);
+                    $this->number($sheet, 'C'.$row, $method['count'], '#,##0');
+                    $this->number($sheet, 'D'.$row, $method['total'], '#,##0.00');
+                    $this->plain($sheet, $row);
+                    $row++;
                 }
-
-                $this->text($sheet, 'A'.$row, $currencyTotal['currency']);
-                $this->text($sheet, 'B'.$row, $method['label']);
-                $this->number($sheet, 'C'.$row, $method['count'], '#,##0');
-                $this->number($sheet, 'D'.$row, $method['total'], '#,##0.00');
-                $this->plain($sheet, $row);
-                $row++;
             }
         }
 
@@ -330,7 +334,7 @@ final class CollectionReportXlsxGenerator
      * moneda. El nombre del cobrador y el recuadro de firma se combinan sobre
      * todo el bloque; «Recibido» queda vacío para marcarlo a bolígrafo.
      *
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      * @param  array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}  $headers
      */
     private function writeDeliverySheet(
@@ -363,6 +367,10 @@ final class CollectionReportXlsxGenerator
         } else {
             $firstRow = $row;
 
+            // Un vendedor puede tener un bloque por estado: solo se sufija el
+            // estado cuando hay más de un segmento para ese cobrador.
+            $blocksBySeller = $blocks->countBy('seller');
+
             foreach ($blocks as $block) {
                 $startRow = $row;
 
@@ -375,7 +383,11 @@ final class CollectionReportXlsxGenerator
 
                 $endRow = $row - 1;
 
-                $this->text($sheet, 'A'.$startRow, $block['seller']);
+                $sellerLabel = ($blocksBySeller[$block['seller']] ?? 1) > 1
+                    ? $block['seller'].' — '.$block['status_label']
+                    : $block['seller'];
+
+                $this->text($sheet, 'A'.$startRow, $sellerLabel);
 
                 if ($endRow > $startRow) {
                     $sheet->mergeCells('A'.$startRow.':A'.$endRow);
@@ -443,7 +455,7 @@ final class CollectionReportXlsxGenerator
     }
 
     /**
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      * @param  array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}  $headers
      * @return array<string, string>
      */

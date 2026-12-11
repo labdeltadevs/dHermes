@@ -341,8 +341,9 @@ it('updates the payment method from the reports combobox autosave', function () 
         ->assertSee($scenario['peer']->name)
         ->call('updatePaymentMethod', $event->id, PaymentMethod::Qr->value)
         ->assertHasNoErrors()
-        ->assertSeeHtml('id="report-group-qr"')
-        ->assertDontSeeHtml('id="report-group-cash"');
+        ->assertSeeHtml('id="report-statusgroup-accepted"')
+        ->assertSeeHtml('id="report-group-accepted-qr"')
+        ->assertDontSeeHtml('id="report-group-accepted-cash"');
 
     expect($event->fresh()->payment_method)->toBe(PaymentMethod::Qr);
 });
@@ -418,7 +419,7 @@ it('shows the deliverer in the PDF and XLSX exports', function () {
     $filters = [
         'from' => now()->toDateString(),
         'to' => now()->toDateString(),
-        'status' => CollectionStatus::Accepted->value,
+        'status' => [CollectionStatus::Accepted->value],
         'payment_method' => [],
         'seller_user_id' => [],
         'city' => [],
@@ -454,13 +455,13 @@ it('shows the deliverer in the PDF and XLSX exports', function () {
 
     $detail = $workbook->getSheetByName('Detalle');
 
-    expect($detail?->getCell('M6')->getValue())->toBe('Entregado Por');
+    expect($detail?->getCell('N6')->getValue())->toBe('Entregado Por');
 
-    $values = $detail?->rangeToArray('A7:M10') ?? [];
+    $values = $detail?->rangeToArray('A7:N10') ?? [];
     $row = collect($values)->first(fn (array $candidate): bool => ($candidate[0] ?? null) === 'DLV-000000046');
 
     expect($row)->not->toBeNull()
-        ->and($row[12] ?? null)->toBe($scenario['peer']->name);
+        ->and($row[13] ?? null)->toBe($scenario['peer']->name);
 
     $workbook->disconnectWorksheets();
 

@@ -13,7 +13,7 @@ interface ExportsFiles
     /**
      * Devuelve el contenido binario del archivo.
      *
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      */
     public function generate(User $user, array $filters): string;
 

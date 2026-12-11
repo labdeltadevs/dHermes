@@ -10,15 +10,11 @@ use Illuminate\Support\Carbon;
 final class CollectionReportFilters
 {
     /**
-     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
+     * @return array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
      */
     public static function fromRequest(Request $request): array
     {
-        $status = (string) $request->query('status', CollectionStatus::Accepted->value);
-
-        if (! in_array($status, CollectionStatus::values(), true)) {
-            $status = CollectionStatus::Accepted->value;
-        }
+        $status = self::statuses($request);
 
         return [
             'from' => self::date($request->query('from')) ?? now()->toDateString(),
@@ -29,6 +25,30 @@ final class CollectionReportFilters
             'city' => self::values($request->query('city')),
             'currency' => self::values($request->query('currency')),
         ];
+    }
+
+    /**
+     * Estados elegidos: sin parámetro se conserva el default histórico
+     * («Aceptado»); un parámetro presente aunque vacío representa «Todos»,
+     * y un valor presente pero inválido vuelve al default.
+     *
+     * @return list<string>
+     */
+    private static function statuses(Request $request): array
+    {
+        if (! $request->query->has('status')) {
+            return [CollectionStatus::Accepted->value];
+        }
+
+        $raw = $request->query('status');
+
+        if ($raw === [] || $raw === '') {
+            return [];
+        }
+
+        $statuses = self::values($raw, array_values(CollectionStatus::values()));
+
+        return $statuses === [] ? [CollectionStatus::Accepted->value] : $statuses;
     }
 
     private static function date(mixed $value): ?string

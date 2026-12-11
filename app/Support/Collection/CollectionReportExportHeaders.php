@@ -14,7 +14,7 @@ use App\Models\User;
 final class CollectionReportExportHeaders
 {
     /**
-     * @param  array{status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>}  $filters
+     * @param  array{status: string|list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>}  $filters
      * @return array{tenantName: ?string, sellerNames: ?string, statusLabel: ?string, paymentMethodLabels: ?string, cityNames: ?string, generatedByName: string}
      */
     public static function for(User $user, array $filters): array
@@ -31,9 +31,14 @@ final class CollectionReportExportHeaders
                 ->pluck('name')
                 ->implode(', ');
 
-        $statusLabel = $filters['status'] !== ''
-            ? CollectionStatus::tryFrom($filters['status'])?->label()
-            : null;
+        $statusValues = is_array($filters['status']) ? $filters['status'] : [$filters['status']];
+
+        $statusLabels = collect($statusValues)
+            ->map(fn (string $status): ?string => CollectionStatus::tryFrom($status)?->label())
+            ->filter()
+            ->implode(', ');
+
+        $statusLabel = $statusLabels === '' ? null : $statusLabels;
 
         $paymentMethodLabels = collect($filters['payment_method'])
             ->map(fn (string $method): ?string => PaymentMethod::tryFrom($method)?->label())

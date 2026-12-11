@@ -24,7 +24,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     /** @var list<string> */
     public array $paymentMethod = [];
 
-    public string $status = CollectionStatus::Accepted->value;
+    /** @var list<string> */
+    public array $status = [CollectionStatus::Accepted->value];
 
     /** @var list<string> */
     public array $sellerId = [];
@@ -66,7 +67,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     public function clearFilters(): void
     {
         $this->reset(['paymentMethod', 'sellerId', 'city', 'currency']);
-        $this->status = CollectionStatus::Accepted->value;
+        $this->status = [CollectionStatus::Accepted->value];
         $this->applyToday();
     }
 
@@ -148,11 +149,23 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         $filters = $this->filters();
         $events = $query->filtered($user, $filters)->get();
 
-        $groups = collect(PaymentMethod::cases())
+        $statusGroups = collect(CollectionStatus::cases())
             ->map(
-                fn(PaymentMethod $method): array => [
-                    'method' => $method,
-                    'events' => $events->where('payment_method', $method)->values(),
+                fn(CollectionStatus $status): array => [
+                    'status' => $status,
+                    'events' => $events->where('status', $status)->values(),
+                    'methods' => collect(PaymentMethod::cases())
+                        ->map(
+                            fn(PaymentMethod $method): array => [
+                                'method' => $method,
+                                'events' => $events
+                                    ->where('status', $status)
+                                    ->where('payment_method', $method)
+                                    ->values(),
+                            ],
+                        )
+                        ->filter(fn(array $group): bool => $group['events']->isNotEmpty())
+                        ->values(),
                 ],
             )
             ->filter(fn(array $group): bool => $group['events']->isNotEmpty())
@@ -183,7 +196,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             ->values();
 
         return $this->view()->with([
-            'groups' => $groups,
+            'statusGroups' => $statusGroups,
             'cityByUser' => $cityByUser,
             'cityTotals' => $cityTotals,
             'totalCount' => $events->count(),
@@ -246,7 +259,15 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 ->values()
                 ->all(),
             'isApprover' => $membership->role->canApprove(),
-            'statuses' => CollectionStatus::cases(),
+            'statusOptions' => collect(CollectionStatus::cases())
+                ->map(
+                    fn(CollectionStatus $status): array => [
+                        'value' => $status->value,
+                        'label' => $status->label(),
+                    ],
+                )
+                ->values()
+                ->all(),
             'paymentMethods' => collect(PaymentMethod::cases())
                 ->map(
                     fn(PaymentMethod $method): array => [
@@ -261,7 +282,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     }
 
     /**
-     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
+     * @return array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
      */
     private function filters(): array
     {
@@ -430,15 +451,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             <x-multi-select id="report-method" label="Método de pago" property="paymentMethod" :options="$paymentMethods"
                 :selected="$paymentMethod" />
 
-            <div>
-                <label for="report-status" class="label">Estado</label>
-                <select id="report-status" wire:model.live="status" class="select">
-                    <option value="">Todos</option>
-                    @foreach ($statuses as $statusOption)
-                        <option value="{{ $statusOption->value }}">{{ $statusOption->label() }}</option>
-                    @endforeach
-                </select>
-            </div>
+            <x-multi-select id="report-status" label="Estado" property="status" :options="$statusOptions"
+                :selected="$status" />
 
             @if ($isApprover)
                 <x-multi-select id="report-seller" label="Vendedor" property="sellerId" :options="$sellers"
@@ -553,22 +567,27 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     </section>
 
     {{-- Navegación rápida y controles globales de colapso --}}
-    @if (count($groups) > 0)
+    @if ($statusGroups->isNotEmpty())
         <div x-data class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            @if (count($groups) > 1)
+            @if ($statusGroups->sum(fn($statusGroup): int => $statusGroup['methods']->count()) > 1)
                 <nav aria-label="Métodos de pago"
                     class="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1 sm:pb-0 {{ $scrollClasses }}">
                     <span class="shrink-0 text-xs font-medium text-muted">Ir a:</span>
-                    @foreach ($groups as $navGroup)
-                        <a href="#report-group-{{ $navGroup['method']->value }}"
-                            @click="$dispatch('open-report-group', '{{ $navGroup['method']->value }}')"
-                            class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-[0_1px_2px_rgb(0_0_0/0.03)] transition hover:border-black/20 hover:bg-[#FAFAF8]">
-                            <span>{{ $navGroup['method']->label() }}</span>
-                            <span
-                                class="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] tabular-nums text-muted">
-                                {{ $navGroup['events']->count() }}
-                            </span>
-                        </a>
+                    @foreach ($statusGroups as $navStatusGroup)
+                        @foreach ($navStatusGroup['methods'] as $navGroup)
+                            @php
+                                $navKey = $navStatusGroup['status']->value.'-'.$navGroup['method']->value;
+                            @endphp
+                            <a href="#report-group-{{ $navKey }}"
+                                @click="$dispatch('open-report-group', '{{ $navKey }}')"
+                                class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-[0_1px_2px_rgb(0_0_0/0.03)] transition hover:border-black/20 hover:bg-[#FAFAF8]">
+                                <span>{{ $statusGroups->count() > 1 ? $navStatusGroup['status']->label().' · ' : '' }}{{ $navGroup['method']->label() }}</span>
+                                <span
+                                    class="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] tabular-nums text-muted">
+                                    {{ $navGroup['events']->count() }}
+                                </span>
+                            </a>
+                        @endforeach
                     @endforeach
                 </nav>
             @else
@@ -588,7 +607,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         </div>
     @endif
 
-    {{-- Segmento 3: Tablas colapsables por método de pago --}}
+    {{-- Segmento 3: segmentos por estado con tablas colapsables por método de pago --}}
     <div wire:loading.class="opacity-60 transition-opacity" class="space-y-4">
         @error('payment_method')
             <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
@@ -596,10 +615,39 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
             </div>
         @enderror
 
-        @forelse ($groups as $group)
+        @forelse ($statusGroups as $statusGroup)
+            @php
+                $statusKey = $statusGroup['status']->value;
+                $statusCurrencyTotals = $statusGroup['events']->groupBy('currency');
+            @endphp
+
+            <section id="report-statusgroup-{{ $statusKey }}" wire:key="report-statusgroup-{{ $statusKey }}"
+                class="scroll-mt-4 space-y-3 rounded-2xl border border-black/[0.07] bg-[#FAFAF8]/60 p-3 sm:p-4">
+                <header class="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div class="flex items-center gap-2.5">
+                        <h2 class="text-sm font-semibold text-ink sm:text-base">
+                            {{ $statusGroup['status']->label() }}
+                        </h2>
+                        <span class="badge bg-black/[0.06] tabular-nums text-muted">
+                            {{ number_format($statusGroup['events']->count(), 0, ',', '.') }} cobros
+                        </span>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        @foreach ($statusCurrencyTotals as $currencyKey => $currencyEvents)
+                            <span
+                                class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-black/[0.07] bg-white px-2.5 py-1 text-xs font-semibold tabular-nums text-ink">
+                                <span class="text-[10.5px] font-medium text-muted">{{ $currencyKey }}</span>
+                                {{ $money($currencyEvents->sum(fn($event): float => (float) $event->amount)) }}
+                            </span>
+                        @endforeach
+                    </div>
+                </header>
+
+            @foreach ($statusGroup['methods'] as $group)
             @php
                 $groupCurrencyTotals = $group['events']->groupBy('currency');
-                $methodKey = $group['method']->value;
+                $methodKey = $statusKey.'-'.$group['method']->value;
             @endphp
 
             <section id="report-group-{{ $methodKey }}" wire:key="report-group-{{ $methodKey }}"
@@ -614,9 +662,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                     <div class="flex items-center gap-2.5">
                         <span class="h-2.5 w-2.5 shrink-0 rounded-full transition-colors"
                             :class="open ? 'bg-ink' : 'bg-black/25'"></span>
-                        <h2 class="text-sm font-semibold text-ink sm:text-base">
+                        <h3 class="text-sm font-semibold text-ink sm:text-base">
                             {{ $group['method']->label() }}
-                        </h2>
+                        </h3>
                         <span class="badge bg-black/[0.06] tabular-nums text-muted">
                             {{ number_format($group['events']->count(), 0, ',', '.') }} cobros
                         </span>
@@ -859,6 +907,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                         </div>
                     </div>
                 </div>
+            </section>
+            @endforeach
             </section>
         @empty
             <div class="empty-state rounded-2xl border border-dashed border-black/10 bg-white px-6 py-12 text-center">

@@ -2,6 +2,7 @@
 
 namespace App\Support\Collection;
 
+use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\CollectionEventInvoice;
@@ -36,15 +37,19 @@ final class CollectionReportData
      *     city: string,
      *     delivered_by: string,
      *     status: string,
+     *     status_value: string,
+     *     voucher: string,
      *     method: string,
      *     method_label: string
      * }>  $rows
      * @param  Collection<int, array{currency: string, total: float, count: int, methods: array<int, array{label: string, total: float, count: int}>}>  $arqueo
+     * @param  Collection<int, array{status: string, label: string, count: int, currencies: array<int, array{currency: string, total: float, count: int, methods: array<int, array{label: string, total: float, count: int}>}>}>  $arqueoByStatus
      * @param  Collection<int, array{city: string, count: int, currencies: array<int, array{currency: string, count: int, total: float}>}>  $cityTotals
      */
     private function __construct(
         public readonly Collection $rows,
         public readonly Collection $arqueo,
+        public readonly Collection $arqueoByStatus,
         public readonly Collection $cityTotals,
     ) {}
 
@@ -84,7 +89,39 @@ final class CollectionReportData
             ->sortKeys()
             ->values();
 
-        $arqueo = $rows
+        $arqueo = self::arqueoByCurrency($rows);
+
+        $arqueoByStatus = collect(CollectionStatus::cases())
+            ->map(function (CollectionStatus $status) use ($rows): ?array {
+                $statusRows = $rows->where('status_value', $status->value);
+
+                if ($statusRows->isEmpty()) {
+                    return null;
+                }
+
+                return [
+                    'status' => $status->value,
+                    'label' => $status->label(),
+                    'count' => $statusRows->count(),
+                    'currencies' => self::arqueoByCurrency($statusRows)->all(),
+                ];
+            })
+            ->filter()
+            ->values();
+
+        return new self($rows, $arqueo, $arqueoByStatus, $cityTotals);
+    }
+
+    /**
+     * Arqueo de un conjunto de filas: subtotal por moneda y, dentro de cada
+     * moneda, monto y cantidad por método de pago. Nunca mezcla monedas.
+     *
+     * @param  Collection<int, array{id: string, number: int, number_code: string, invoice: string, amount: float, currency: string, created_at: string, created_at_value: DateTimeInterface|null, cardcode: string, customer: string, seller: string, city: string, delivered_by: string, status: string, status_value: string, voucher: string, method: string, method_label: string}>  $rows
+     * @return Collection<int, array{currency: string, total: float, count: int, methods: array<int, array{label: string, total: float, count: int}>}>
+     */
+    private static function arqueoByCurrency(Collection $rows): Collection
+    {
+        return $rows
             ->groupBy('currency')
             ->map(fn (Collection $group, string $currency): array => [
                 'currency' => $currency,
@@ -104,8 +141,6 @@ final class CollectionReportData
                     ->all(),
             ])
             ->values();
-
-        return new self($rows, $arqueo, $cityTotals);
     }
 
     /**
@@ -126,6 +161,8 @@ final class CollectionReportData
      *     city: string,
      *     delivered_by: string,
      *     status: string,
+     *     status_value: string,
+     *     voucher: string,
      *     method: string,
      *     method_label: string
      * }>
@@ -142,11 +179,14 @@ final class CollectionReportData
 
     /**
      * Bloques de entrega por cobrador para la hoja «Arqueo»: un bloque por
-     * vendedor («Cobrado por») y, dentro, una fila por método de pago y moneda
-     * (nunca se mezclan monedas en un mismo monto).
+     * vendedor («Cobrado por») y estado del cobro, con una fila por método de
+     * pago y moneda dentro (nunca se mezclan monedas ni estados en un mismo
+     * monto). Ordenados por vendedor y luego por el orden del enum de estado.
      *
      * @return Collection<int, array{
      *     seller: string,
+     *     status: string,
+     *     status_label: string,
      *     methods: array<int, array{label: string, method: string, currency: string, total: float, count: int}>
      * }>
      */
@@ -158,31 +198,43 @@ final class CollectionReportData
             $methodOrder[$method->value] = $index;
         }
 
-        return $this->rows
-            ->groupBy('seller')
-            ->sortKeys()
-            ->map(fn (Collection $group, string $seller): array => [
-                'seller' => $seller,
-                'methods' => $group
-                    ->groupBy(fn (array $row): string => $row['method'].'|'.$row['currency'])
-                    ->map(function (Collection $methodRows): array {
-                        $first = $methodRows->first() ?? [];
-                        $currency = (string) ($first['currency'] ?? '');
+        $blocks = [];
 
-                        return [
-                            'label' => (string) ($first['method_label'] ?? ''),
-                            'method' => (string) ($first['method'] ?? ''),
-                            'currency' => $currency,
-                            'total' => (float) $methodRows->sum('amount'),
-                            'count' => $methodRows->count(),
-                        ];
-                    })
-                    ->sort(fn (array $left, array $right): int => (($methodOrder[$left['method']] ?? PHP_INT_MAX) <=> ($methodOrder[$right['method']] ?? PHP_INT_MAX))
-                        ?: strcmp($left['currency'], $right['currency']))
-                    ->values()
-                    ->all(),
-            ])
-            ->values();
+        foreach ($this->rows->groupBy('seller')->sortKeys() as $seller => $sellerRows) {
+            foreach (CollectionStatus::cases() as $status) {
+                $statusRows = $sellerRows->where('status_value', $status->value);
+
+                if ($statusRows->isEmpty()) {
+                    continue;
+                }
+
+                $blocks[] = [
+                    'seller' => (string) $seller,
+                    'status' => $status->value,
+                    'status_label' => $status->label(),
+                    'methods' => $statusRows
+                        ->groupBy(fn (array $row): string => $row['method'].'|'.$row['currency'])
+                        ->map(function (Collection $methodRows): array {
+                            $first = $methodRows->first() ?? [];
+                            $currency = (string) ($first['currency'] ?? '');
+
+                            return [
+                                'label' => (string) ($first['method_label'] ?? ''),
+                                'method' => (string) ($first['method'] ?? ''),
+                                'currency' => $currency,
+                                'total' => (float) $methodRows->sum('amount'),
+                                'count' => $methodRows->count(),
+                            ];
+                        })
+                        ->sort(fn (array $left, array $right): int => (($methodOrder[$left['method']] ?? PHP_INT_MAX) <=> ($methodOrder[$right['method']] ?? PHP_INT_MAX))
+                            ?: strcmp($left['currency'], $right['currency']))
+                        ->values()
+                        ->all(),
+                ];
+            }
+        }
+
+        return collect($blocks);
     }
 
     /**
@@ -199,6 +251,7 @@ final class CollectionReportData
                 ->values()
                 ->all(),
             'arqueo' => $this->arqueo->all(),
+            'arqueoByStatus' => $this->arqueoByStatus->all(),
             'cityTotals' => $this->cityTotals->all(),
         ];
 
@@ -394,6 +447,8 @@ final class CollectionReportData
      *     city: string,
      *     delivered_by: string,
      *     status: string,
+     *     status_value: string,
+     *     voucher: string,
      *     method: string,
      *     method_label: string
      * }
@@ -434,6 +489,8 @@ final class CollectionReportData
             'city' => is_string($city) ? $city : '',
             'delivered_by' => $deliveredBy instanceof User ? (string) $deliveredBy->name : '',
             'status' => $event->status->label(),
+            'status_value' => $event->status->value,
+            'voucher' => trim((string) ($event->voucher_code ?? '')),
             'method' => $event->payment_method->value,
             'method_label' => $event->payment_method->label(),
         ];

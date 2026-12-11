@@ -144,14 +144,14 @@ function collectionReportScenario(): array
 }
 
 /**
- * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
+ * @return array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
  */
 function collectionReportFilters(array $overrides = []): array
 {
     return array_merge([
         'from' => now()->toDateString(),
         'to' => now()->toDateString(),
-        'status' => CollectionStatus::Accepted->value,
+        'status' => [CollectionStatus::Accepted->value],
         'payment_method' => [],
         'seller_user_id' => [],
         'city' => [],
@@ -189,7 +189,7 @@ function collectionReportExport(User $actor, ExportType $type, array $overrides 
     $component = Livewire::test('pages::collection-reports')
         ->set('from', $overrides['from'] ?? now()->toDateString())
         ->set('to', $overrides['to'] ?? now()->toDateString())
-        ->set('status', $overrides['status'] ?? CollectionStatus::Accepted->value);
+        ->set('status', $overrides['status'] ?? [CollectionStatus::Accepted->value]);
 
     if (isset($overrides['paymentMethod'])) {
         $component->set('paymentMethod', $overrides['paymentMethod']);
@@ -273,14 +273,118 @@ it('filters the report by status and payment method', function () {
     $this->actingAs($scenario['supervisor']);
 
     Livewire::test('pages::collection-reports')
-        ->set('status', '')
+        ->set('status', [])
         ->assertSee('RP-000000003')
-        ->set('status', CollectionStatus::Accepted->value)
+        ->set('status', [CollectionStatus::Accepted->value])
         ->set('paymentMethod', [PaymentMethod::Qr->value])
         ->assertSee('FAC-9001')
         ->assertSee('RP-000000002')
         ->assertDontSee('RP-000000001')
         ->assertDontSee('FLASH-777');
+});
+
+it('groups the report by status segments with payment methods inside', function () {
+    $scenario = collectionReportScenario();
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->set('status', [CollectionStatus::Accepted->value, CollectionStatus::Pending->value])
+        ->assertSee('RP-000000003')
+        ->assertSeeHtml('id="report-statusgroup-accepted"')
+        ->assertSeeHtml('id="report-statusgroup-pending"')
+        ->assertSeeHtml('id="report-group-accepted-cash"')
+        ->assertSeeHtml('id="report-group-pending-cash"')
+        ->assertSee('En revisión')
+        ->call('clearFilters')
+        ->assertSet('status', [CollectionStatus::Accepted->value])
+        ->assertDontSee('RP-000000003');
+});
+
+it('shows the voucher code and per-status arqueo in the PDF', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['flash']->update(['voucher_code' => '0011201023']);
+
+    $this->actingAs($scenario['supervisor']);
+
+    $filters = collectionReportFilters([
+        'status' => [CollectionStatus::Accepted->value, CollectionStatus::Pending->value],
+    ]);
+    $events = app(CollectionQuery::class)->filtered($scenario['supervisor'], $filters)->get();
+
+    $html = app(CollectionReportPdfGenerator::class)->generateHtml(
+        $events,
+        $filters,
+        'Empresa Reporte',
+        null,
+        'En revisión, Aceptado',
+        null,
+        (string) $scenario['supervisor']->name,
+    );
+
+    $pendingTitle = 'Arqueo de cobranzas por método de pago — En revisión';
+    $acceptedTitle = 'Arqueo de cobranzas por método de pago — Aceptado';
+
+    expect($html)
+        ->toContain('Id. voucher')
+        ->toContain('0011201023')
+        ->toContain($pendingTitle)
+        ->toContain($acceptedTitle)
+        ->and(strpos($html, $pendingTitle))
+        ->toBeLessThan(strpos($html, $acceptedTitle));
+});
+
+it('shows the voucher code and per-status arqueo in the xlsx', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['flash']->update(['voucher_code' => '0011201023']);
+
+    [, $contents] = collectionReportExport($scenario['supervisor'], ExportType::CollectionReportXlsx, [
+        'status' => [CollectionStatus::Accepted->value, CollectionStatus::Pending->value],
+    ]);
+
+    $workbook = collectionReportWorkbook($contents);
+
+    $detail = $workbook->getSheetByName('Detalle');
+    $rows = $detail?->rangeToArray('A7:N40') ?? [];
+    $codes = array_column($rows, 0);
+    $flashPosition = array_search('RP-000000004', $codes, true);
+    $cashPosition = array_search('RP-000000001', $codes, true);
+
+    expect($flashPosition)->not->toBeFalse()
+        ->and($cashPosition)->not->toBeFalse()
+        ->and($detail?->getCell('I'.((int) $flashPosition + 7))->getValue())->toBe('0011201023')
+        ->and($detail?->getCell('I'.((int) $flashPosition + 7))->getDataType())->toBe(DataType::TYPE_STRING)
+        ->and($detail?->getCell('I'.((int) $cashPosition + 7))->getValue())->toBeNull();
+
+    $summary = $workbook->getSheetByName('Resumen');
+    $cells = array_map(
+        fn (array $row): array => array_map(fn (mixed $value): ?string => is_scalar($value) ? (string) $value : null, $row),
+        $summary?->rangeToArray('A1:D60') ?? [],
+    );
+    $labels = array_column($cells, 0);
+
+    expect($labels)
+        ->toContain('Arqueo por método de pago — En revisión')
+        ->toContain('Arqueo por método de pago — Aceptado');
+
+    $pendingArqueo = array_slice($cells, (int) array_search('Arqueo por método de pago — En revisión', $labels, true));
+    $acceptedArqueo = array_slice($cells, (int) array_search('Arqueo por método de pago — Aceptado', $labels, true));
+
+    expect($pendingArqueo)
+        ->toContain(['BOB', 'Efectivo', '1', '300.00'])
+        ->and($acceptedArqueo)
+        ->toContain(['BOB', 'Efectivo', '2', '500.00']);
+
+    $delivery = $workbook->getSheetByName('Arqueo');
+    $deliveryNames = array_filter(array_column($delivery?->rangeToArray('A7:A40') ?? [], 0));
+
+    expect(array_values($deliveryNames))
+        ->toContain($scenario['seller']->name.' — En revisión')
+        ->toContain($scenario['seller']->name.' — Aceptado');
+
+    $workbook->disconnectWorksheets();
 });
 
 it('shows a seller only their own collections in the report', function () {
@@ -632,7 +736,16 @@ it('normalizes repeated report filters and ignores invalid values', function () 
         ->and($filters['seller_user_id'])->toBe(['vendedor-a', 'vendedor-b'])
         ->and($filters['city'])->toBe(['Santa Cruz'])
         ->and($filters['currency'])->toBe(['BOB'])
-        ->and($filters['status'])->toBe(CollectionStatus::Accepted->value);
+        ->and($filters['status'])->toBe([CollectionStatus::Accepted->value]);
+
+    $allStatuses = CollectionReportFilters::fromRequest(Request::create('/cobranzas/reportes/pdf', 'GET', [
+        'status' => [],
+    ]));
+
+    $missingStatus = CollectionReportFilters::fromRequest(Request::create('/cobranzas/reportes/pdf', 'GET'));
+
+    expect($allStatuses['status'])->toBe([])
+        ->and($missingStatus['status'])->toBe([CollectionStatus::Accepted->value]);
 });
 
 it('accepts several filters in the queued PDF export', function () {
@@ -695,7 +808,8 @@ it('downloads the report as an xlsx workbook with an auditable filename', functi
 
     expect($detail?->getCell('A6')->getValue())->toBe('Identificador app')
         ->and($detail?->getCell('B6')->getValue())->toBe('UUID interno')
-        ->and($detail?->getCell('K6')->getValue())->toBe('Fecha / hora de registro')
+        ->and($detail?->getCell('I6')->getValue())->toBe('Id. voucher')
+        ->and($detail?->getCell('L6')->getValue())->toBe('Fecha / hora de registro')
         ->and(collectionReportFirstColumn($workbook, 'Resumen', 'A1:A40'))
         ->toContain('Huella de datos (SHA-256)');
 
@@ -743,7 +857,7 @@ it('writes the summary totals by currency, method and city in the xlsx', functio
     expect($labels)
         ->toContain('Filtros del reporte')
         ->toContain('Total general por moneda')
-        ->toContain('Arqueo por método de pago')
+        ->toContain('Arqueo por método de pago — Aceptado')
         ->toContain('Totales por ciudad');
 
     expect($cells)->toContain(['Moneda', 'Concepto', 'Cobros', 'Monto']);
@@ -830,9 +944,9 @@ it('writes amounts and dates as numeric cells in the xlsx detail', function () {
 
     $row = (int) $position + 7;
 
-    expect($detail?->getCell('J'.$row)->getValue())->toBe(100.0)
-        ->and($detail?->getCell('K'.$row)->getValue())->toBeFloat()
-        ->and(ExcelDate::excelToDateTimeObject((float) $detail?->getCell('K'.$row)->getValue())->format('Y-m-d'))
+    expect($detail?->getCell('K'.$row)->getValue())->toBe(100.0)
+        ->and($detail?->getCell('L'.$row)->getValue())->toBeFloat()
+        ->and(ExcelDate::excelToDateTimeObject((float) $detail?->getCell('L'.$row)->getValue())->format('Y-m-d'))
         ->toBe(now()->toDateString());
 
     $workbook->disconnectWorksheets();

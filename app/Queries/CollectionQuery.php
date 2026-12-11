@@ -44,7 +44,7 @@ final class CollectionQuery
     }
 
     /**
-     * @param  array{search?: string, status?: string, seller_user_id?: string|list<string>, city?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
+     * @param  array{search?: string, status?: string|list<string>, seller_user_id?: string|list<string>, city?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
      * @return Builder<CollectionEvent>
      */
     public function filtered(User $user, array $filters = []): Builder
@@ -83,10 +83,13 @@ final class CollectionQuery
             });
         }
 
-        $status = (string) ($filters['status'] ?? '');
+        $statuses = array_values(array_intersect(
+            $this->values($filters['status'] ?? ''),
+            CollectionStatus::values(),
+        ));
 
-        if (in_array($status, CollectionStatus::values(), true)) {
-            $query->where('status', $status);
+        if ($statuses !== []) {
+            $query->whereIn('status', $statuses);
         }
 
         $isApprover = $user->currentMembership()?->role->canApprove() ?? false;
@@ -135,7 +138,7 @@ final class CollectionQuery
     }
 
     /**
-     * @param  array{search?: string, status?: string, seller_user_id?: string|list<string>, city?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
+     * @param  array{search?: string, status?: string|list<string>, seller_user_id?: string|list<string>, city?: string|list<string>, currency?: string|list<string>, from?: string, to?: string, payment_method?: string|list<string>}  $filters
      * @return Collection<int, \stdClass>
      */
     public function summaryByCurrency(User $user, array $filters = []): Collection

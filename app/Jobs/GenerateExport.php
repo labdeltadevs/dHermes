@@ -152,7 +152,7 @@ final class GenerateExport implements ShouldQueue
     }
 
     /**
-     * @return array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
+     * @return array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}
      */
     private function filters(Export $export): array
     {

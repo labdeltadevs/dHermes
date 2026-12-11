@@ -381,16 +381,17 @@
         <table class="data">
             <thead>
                 <tr>
-                    <th style="width: 9%">Identificador</th>
-                    <th style="width: 17%">Factura(s)</th>
-                    <th style="width: 15%">Cliente</th>
-                    <th style="width: 11%">Cobrado por</th>
-                    <th style="width: 8%">Ciudad</th>
-                    <th style="width: 10%">Entregado Por</th>
-                    <th style="width: 10%">Forma de pago</th>
-                    <th style="width: 9%">Fecha / hora</th>
-                    <th class="num" style="width: 8%">Monto</th>
-                    <th style="width: 7%">Estado</th>
+                    <th style="width: 8%">Identificador</th>
+                    <th style="width: 15%">Factura(s)</th>
+                    <th style="width: 13%">Cliente</th>
+                    <th style="width: 10%">Cobrado por</th>
+                    <th style="width: 7%">Ciudad</th>
+                    <th style="width: 9%">Entregado Por</th>
+                    <th style="width: 9%">Forma de pago</th>
+                    <th style="width: 10%">Id. voucher</th>
+                    <th style="width: 8%">Fecha / hora</th>
+                    <th class="num" style="width: 7%">Monto</th>
+                    <th style="width: 6%">Estado</th>
                 </tr>
             </thead>
             <tbody>
@@ -412,6 +413,7 @@
                         <td class="muted">{{ $row['city'] !== '' ? $row['city'] : '—' }}</td>
                         <td class="muted">{{ $row['delivered_by'] !== '' ? $row['delivered_by'] : '—' }}</td>
                         <td class="muted">{{ $row['method_label'] }}</td>
+                        <td class="mono">{{ $row['voucher'] !== '' ? $row['voucher'] : '—' }}</td>
                         <td class="muted">{{ $row['created_at'] }}</td>
                         <td class="num amt">{{ number_format($row['amount'], 2, ',', '.') }}</td>
                         <td><span class="badge {{ $badgeClass($row['status']) }}">{{ $row['status'] }}</span></td>
@@ -433,32 +435,34 @@
             </div>
         </div>
 
-        <div class="section-title">Arqueo de cobranzas por método de pago</div>
-        <table class="data">
-            <thead>
-                <tr>
-                    <th>Método de pago</th>
-                    <th class="num" style="width: 22%">Monto</th>
-                    <th class="num" style="width: 12%">Cobros</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach ($arqueo as $ct)
-                    <tr class="cur-row">
-                        <td>{{ $ct['currency'] }} — subtotal</td>
-                        <td class="num">{{ number_format($ct['total'], 2, ',', '.') }}</td>
-                        <td class="num">{{ number_format($ct['count'], 0, ',', '.') }}</td>
+        @foreach ($arqueoByStatus as $statusSegment)
+            <div class="section-title">Arqueo de cobranzas por método de pago — {{ $statusSegment['label'] }}</div>
+            <table class="data">
+                <thead>
+                    <tr>
+                        <th>Método de pago</th>
+                        <th class="num" style="width: 22%">Monto</th>
+                        <th class="num" style="width: 12%">Cobros</th>
                     </tr>
-                    @foreach ($ct['methods'] as $m)
-                        <tr>
-                            <td class="muted">{{ $m['label'] }}</td>
-                            <td class="num">{{ number_format($m['total'], 2, ',', '.') }}</td>
-                            <td class="num">{{ number_format($m['count'], 0, ',', '.') }}</td>
+                </thead>
+                <tbody>
+                    @foreach ($statusSegment['currencies'] as $ct)
+                        <tr class="cur-row">
+                            <td>{{ $ct['currency'] }} — subtotal</td>
+                            <td class="num">{{ number_format($ct['total'], 2, ',', '.') }}</td>
+                            <td class="num">{{ number_format($ct['count'], 0, ',', '.') }}</td>
                         </tr>
+                        @foreach ($ct['methods'] as $m)
+                            <tr>
+                                <td class="muted">{{ $m['label'] }}</td>
+                                <td class="num">{{ number_format($m['total'], 2, ',', '.') }}</td>
+                                <td class="num">{{ number_format($m['count'], 0, ',', '.') }}</td>
+                            </tr>
+                        @endforeach
                     @endforeach
-                @endforeach
-            </tbody>
-        </table>
+                </tbody>
+            </table>
+        @endforeach
 
         <div class="section-title">Totales por ciudad</div>
         <table class="data">

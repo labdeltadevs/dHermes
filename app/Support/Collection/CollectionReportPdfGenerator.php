@@ -12,7 +12,7 @@ final class CollectionReportPdfGenerator
 {
     /**
      * @param  Collection<int, CollectionEvent>  $events
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      */
     public function generate(
         Collection $events,
@@ -50,7 +50,7 @@ final class CollectionReportPdfGenerator
 
     /**
      * @param  Collection<int, CollectionEvent>  $events
-     * @param  array{from: string, to: string, status: string, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
+     * @param  array{from: string, to: string, status: list<string>, payment_method: list<string>, seller_user_id: list<string>, city: list<string>, currency: list<string>}  $filters
      */
     public function generateHtml(
         Collection $events,
@@ -76,6 +76,7 @@ final class CollectionReportPdfGenerator
             'reportCode' => 'RCO-'.$generatedAt->format('Ymd-His'),
             'rows' => $data->rows,
             'arqueo' => $data->arqueo,
+            'arqueoByStatus' => $data->arqueoByStatus,
             'cityTotals' => $data->cityTotals,
             'totalCount' => $data->rows->count(),
             'generatedAt' => $generatedAt,
