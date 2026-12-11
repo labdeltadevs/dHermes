@@ -135,6 +135,7 @@ Restricción única `(tenant_id, cardcode)`. `collector_user_id` define qué usu
 | `tenant_id` | `UUID` FK `tenants` | No | — |
 | `docentry` | `VARCHAR` | No | — |
 | `number` | `VARCHAR` | No | — |
+| `num_at_card` | `VARCHAR(100)` | Sí | — | Referencia del cliente (`OINV.NumAtCard`); se muestra en lugar de `number` en el flujo de cobro y reportes cuando existe |
 | `series` | `VARCHAR` | Sí | — |
 | `customer_id` | `UUID` FK `customers` | No | — |
 | `sales_rep_id` | `UUID` FK `sales_reps` | Sí | — |
@@ -373,7 +374,7 @@ El complemento debe:
 4. Conservar `cardcode`, `docentry`, `slpcode`, `docnum`, `invoiceid`, `instid` como texto/originales. No crear una segunda clave externa.
 5. Importar de `OINV` solo facturas y de `RCT2` solo aplicaciones con `InvType = '13'`.
 6. Tratar facturas y cobros cancelados con `cancelled = true`; no borrar filas.
-7. Actualizar `total`, `paid`, `balance`, `status` y `synced_at` en cada sincronización.
+7. Actualizar `total`, `paid`, `balance`, `status`, `num_at_card` y `synced_at` en cada sincronización. `num_at_card` se copia desde `OINV.NumAtCard`; si viene vacío se conserva en `NULL` y la app muestra `number`.
 8. Registrar incidencias de referencias inexistentes fuera de las tablas de dominio o en el log del complemento; no inventar clientes ni facturas.
 
 **Reglas de unión:** `OINV.CardCode = OCRD.CardCode`, `ORCT.CardCode = OCRD.CardCode`, `RCT2.DocNum = ORCT.DocEntry`, `RCT2.DocEntry = OINV.DocEntry` y `RCT2.InvType = '13'`.

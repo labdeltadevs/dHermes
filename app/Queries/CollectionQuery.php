@@ -63,6 +63,7 @@ final class CollectionQuery
                     ->orWhereHas('invoice', function (Builder $invoice) use ($search): void {
                         $invoice->where(function (Builder $invoice) use ($search): void {
                             $invoice->whereLike('number', '%'.$search.'%')
+                                ->orWhereLike('num_at_card', '%'.$search.'%')
                                 ->orWhereLike('docentry', '%'.$search.'%')
                                 ->orWhereHas('customer', fn (Builder $customer): Builder => $customer
                                     ->whereLike('name', '%'.$search.'%')
@@ -72,6 +73,7 @@ final class CollectionQuery
                     ->orWhereHas('invoiceLines.invoice', function (Builder $invoice) use ($search): void {
                         $invoice->where(function (Builder $invoice) use ($search): void {
                             $invoice->whereLike('number', '%'.$search.'%')
+                                ->orWhereLike('num_at_card', '%'.$search.'%')
                                 ->orWhereLike('docentry', '%'.$search.'%')
                                 ->orWhereHas('customer', fn (Builder $customer): Builder => $customer
                                     ->whereLike('name', '%'.$search.'%')

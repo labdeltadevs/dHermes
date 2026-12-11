@@ -126,6 +126,18 @@ it('filters the portfolio by search and due status', function () {
         ->assertDontSee('INV-OWN-001');
 });
 
+it('shows the NumAtCard reference instead of the invoice number', function () {
+    $scenario = portfolioPageScenario();
+
+    $scenario['ownInvoice']->update(['num_at_card' => 'REF-CLIENTE-01']);
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::portfolio')
+        ->assertSee('REF-CLIENTE-01')
+        ->assertDontSee('INV-OWN-001');
+});
+
 it('blocks portfolio access without an active membership', function () {
     $tenant = tenantContext();
     $user = memberFor($tenant, TenantRole::Admin);

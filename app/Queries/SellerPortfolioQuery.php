@@ -54,6 +54,7 @@ final class SellerPortfolioQuery
         if ($search !== '') {
             $query->where(function (Builder $query) use ($search): void {
                 $query->whereLike('number', '%'.$search.'%')
+                    ->orWhereLike('num_at_card', '%'.$search.'%')
                     ->orWhereLike('docentry', '%'.$search.'%')
                     ->orWhereHas('customer', fn (Builder $customer): Builder => $customer
                         ->whereLike('name', '%'.$search.'%')
@@ -133,6 +134,7 @@ final class SellerPortfolioQuery
         if ($search !== '') {
             $query->where(function (Builder $query) use ($search): void {
                 $query->whereLike('invoices.number', '%'.$search.'%')
+                    ->orWhereLike('invoices.num_at_card', '%'.$search.'%')
                     ->orWhereLike('invoices.docentry', '%'.$search.'%')
                     ->orWhereLike('sales_reps.name', '%'.$search.'%')
                     ->orWhereLike('sales_reps.slpcode', '%'.$search.'%')

@@ -189,13 +189,13 @@ class CollectionEvent extends Model implements Verifiable
 
         if ($lines->isNotEmpty()) {
             return $lines
-                ->map(fn (CollectionEventInvoice $line): string => (string) $line->invoice->number)
+                ->map(fn (CollectionEventInvoice $line): string => $line->invoice->displayNumber())
                 ->filter(fn (string $number): bool => $number !== '')
                 ->implode(', ');
         }
 
         return $this->invoice_id !== null
-            ? (string) $this->invoice->number
+            ? $this->invoice->displayNumber()
             : (string) ($this->flash_invoice_number ?? '');
     }
 
@@ -207,9 +207,9 @@ class CollectionEvent extends Model implements Verifiable
         $lines = $this->invoiceLinesForDisplay();
 
         $first = $lines->isNotEmpty()
-            ? (string) $lines->first()->invoice->number
+            ? $lines->first()->invoice->displayNumber()
             : ($this->invoice_id !== null
-                ? (string) $this->invoice->number
+                ? $this->invoice->displayNumber()
                 : (string) ($this->flash_invoice_number ?? ''));
 
         if ($first === '') {
@@ -230,7 +230,7 @@ class CollectionEvent extends Model implements Verifiable
             return $this->invoiceLines;
         }
 
-        return $this->invoiceLines()->with('invoice:id,number,docentry')->get();
+        return $this->invoiceLines()->with('invoice:id,number,num_at_card,docentry')->get();
     }
 
     public function verificationPayload(): array

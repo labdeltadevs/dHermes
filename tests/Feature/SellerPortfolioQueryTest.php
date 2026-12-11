@@ -186,6 +186,27 @@ it('filters the portfolio by search and due date', function () {
     expect($ids)->toBe([$overdue->id]);
 });
 
+it('filters the portfolio by the NumAtCard reference', function () {
+    $scenario = portfolioScenario();
+    app(CurrentTenant::class)->set($scenario['tenant']->id);
+
+    $repId = $scenario['seller']->currentMembership()->sales_rep_id;
+
+    $referenced = Invoice::factory()->withReference('REF-CLIENTE-77')->create([
+        'customer_id' => $scenario['ownInvoice']->customer_id,
+        'sales_rep_id' => $repId,
+        'number' => 'INV-SIN-REFERENCIA',
+        'balance' => 250,
+    ]);
+
+    $ids = app(SellerPortfolioQuery::class)
+        ->filtered($scenario['seller'], ['search' => 'REF-CLIENTE-77'])
+        ->pluck('id')
+        ->all();
+
+    expect($ids)->toBe([$referenced->id]);
+});
+
 it('summarizes the portfolio by currency and overdue balance', function () {
     $scenario = portfolioScenario();
     app(CurrentTenant::class)->set($scenario['tenant']->id);

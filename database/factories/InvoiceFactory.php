@@ -57,4 +57,11 @@ class InvoiceFactory extends Factory
             'cancelled' => true,
         ]);
     }
+
+    public function withReference(?string $reference = null): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'num_at_card' => $reference ?? fake()->numerify('REF-######'),
+        ]);
+    }
 }

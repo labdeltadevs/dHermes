@@ -255,6 +255,18 @@ it('reports only accepted collections by default grouped by payment method', fun
         ->assertDontSee('RP-000000003');
 });
 
+it('shows the invoice reference instead of the number in the report', function () {
+    $scenario = collectionReportScenario();
+
+    $scenario['invoice']->update(['num_at_card' => 'REF-REPORTE-01']);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->assertSee('REF-REPORTE-01')
+        ->assertDontSee('FAC-9001');
+});
+
 it('filters the report by status and payment method', function () {
     $scenario = collectionReportScenario();
 

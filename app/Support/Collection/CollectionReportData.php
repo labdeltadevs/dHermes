@@ -247,7 +247,7 @@ final class CollectionReportData
 
             if ($receipts->isNotEmpty()) {
                 $applications = ReceiptApplication::query()
-                    ->with('invoice:id,number')
+                    ->with('invoice:id,number,num_at_card')
                     ->whereIn('receipt_id', $receipts->pluck('id')->all())
                     ->where('invtype', '13')
                     ->get();
@@ -262,7 +262,7 @@ final class CollectionReportData
                         continue;
                     }
 
-                    $numbersByReceipt[$application->receipt_id][] = (string) $invoice->number;
+                    $numbersByReceipt[$application->receipt_id][] = $invoice->displayNumber();
                 }
 
                 /** @var array<string, list<string>> $numbersByDocnum */
@@ -287,7 +287,7 @@ final class CollectionReportData
                     $ownInvoice = $event->getRelation('invoice');
 
                     if ($ownInvoice instanceof Invoice) {
-                        $list->prepend((string) $ownInvoice->number);
+                        $list->prepend($ownInvoice->displayNumber());
                     }
 
                     $resolved = $list
@@ -311,7 +311,7 @@ final class CollectionReportData
             $invoice = $event->getRelation('invoice');
 
             if ($invoice instanceof Invoice) {
-                $numbers[$event->id] = (string) $invoice->number;
+                $numbers[$event->id] = $invoice->displayNumber();
             }
         }
 
@@ -335,7 +335,7 @@ final class CollectionReportData
 
                 if ($lines->count() > 1) {
                     $result[$event->id] = $lines
-                        ->map(fn (CollectionEventInvoice $line): string => (string) $line->invoice->number)
+                        ->map(fn (CollectionEventInvoice $line): string => $line->invoice->displayNumber())
                         ->filter(fn (string $number): bool => $number !== '')
                         ->implode(', ');
                 }
@@ -351,7 +351,7 @@ final class CollectionReportData
         }
 
         $lines = CollectionEventInvoice::query()
-            ->with('invoice:id,number')
+            ->with('invoice:id,number,num_at_card')
             ->whereIn('collection_event_id', collect($withoutLines)->pluck('id')->all())
             ->orderBy('collection_event_id')
             ->orderBy('position')
@@ -361,7 +361,7 @@ final class CollectionReportData
         foreach ($lines->groupBy('collection_event_id') as $eventId => $group) {
             if ($group->count() > 1) {
                 $result[(string) $eventId] = $group
-                    ->map(fn (CollectionEventInvoice $line): string => (string) $line->invoice->number)
+                    ->map(fn (CollectionEventInvoice $line): string => $line->invoice->displayNumber())
                     ->filter(fn (string $number): bool => $number !== '')
                     ->implode(', ');
             }

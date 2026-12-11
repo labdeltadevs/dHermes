@@ -211,7 +211,7 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
                                 <p class="mt-0.5 text-xs text-muted">{{ $invoice->customer?->cardcode }}</p>
                             </td>
                             <td class="table-cell">
-                                <p class="text-sm font-medium text-ink">{{ $invoice->number }}</p>
+                                <p class="text-sm font-medium text-ink">{{ $invoice->displayNumber() }}</p>
                                 <p class="mt-0.5 text-xs text-muted">{{ $invoice->series }} · {{ $invoice->docentry }}</p>
                             </td>
                             <td class="table-cell text-muted">{{ $invoice->salesRep?->name ?? '—' }}</td>
@@ -265,7 +265,7 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
                 <dl class="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-canvas p-3 text-xs">
                     <div>
                         <dt class="font-medium text-muted">Documento</dt>
-                        <dd class="mt-0.5 font-semibold text-ink">{{ $invoice->number }}</dd>
+                        <dd class="mt-0.5 font-semibold text-ink">{{ $invoice->displayNumber() }}</dd>
                     </div>
                     <div>
                         <dt class="font-medium text-muted">Vendedor</dt>

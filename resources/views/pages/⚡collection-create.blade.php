@@ -476,7 +476,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
             $warnings[] = [
                 'invoice_id' => $invoice->id,
-                'invoice_number' => $invoice->number,
+                'invoice_number' => $invoice->displayNumber(),
                 'currency' => $invoice->currency,
                 'balance' => $balance,
                 'pending_total' => $pendingTotal,
@@ -948,10 +948,10 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 @foreach ($selectedInvoices as $selectedInvoice)
                                     <span wire:key="selected-chip-{{ $selectedInvoice->id }}"
                                         class="inline-flex items-center gap-1 rounded-md bg-white py-0.5 pl-2 pr-0.5 text-[11px] font-medium text-ink ring-1 ring-brand-200">
-                                        {{ $selectedInvoice->number }}
+                                        {{ $selectedInvoice->displayNumber() }}
                                         <button type="button"
                                             wire:click="toggleInvoiceSelection('{{ $selectedInvoice->id }}')"
-                                            aria-label="Quitar factura {{ $selectedInvoice->number }}"
+                                            aria-label="Quitar factura {{ $selectedInvoice->displayNumber() }}"
                                             class="flex size-4 items-center justify-center rounded text-brand-700 transition hover:bg-brand-100 hover:text-brand-900">
                                             <svg class="size-2.5" fill="none" stroke="currentColor"
                                                 stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
@@ -1041,7 +1041,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                                     <span class="mt-0.5 flex items-baseline justify-between gap-3">
                                         <span class="min-w-0 truncate text-[11px] text-muted">
-                                            {{ $option->number }} · {{ $option->customer?->cardcode }} · Vence
+                                            {{ $option->displayNumber() }} · {{ $option->customer?->cardcode }} · Vence
                                             {{ $option->due_date?->format('d/m/Y') ?? '—' }}
                                         </span>
                                         <span class="shrink-0 text-[11px] text-muted">{{ $option->currency }}</span>
@@ -1151,7 +1151,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                         @elseif ($isBlock)
                             {{ $invoice->customer?->cardcode }} · {{ $selectedInvoices->count() }} facturas
                         @else
-                            {{ $invoice->number }} · {{ $invoice->docentry }} · {{ $invoice->customer?->cardcode }}
+                            {{ $invoice->displayNumber() }} · {{ $invoice->docentry }} · {{ $invoice->customer?->cardcode }}
                         @endif
                     </p>
                 </div>
@@ -1183,7 +1183,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                             class="flex items-start justify-between gap-3 py-2.5 first:pt-0">
                                             <div class="min-w-0">
                                                 <p class="font-medium text-ink">
-                                                    {{ $selectedInvoice->number }}
+                                                    {{ $selectedInvoice->displayNumber() }}
                                                     <span
                                                         class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $selectedInvoice->docentry }}</span>
                                                 </p>
@@ -1213,7 +1213,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 class="flex items-start justify-between gap-3 py-2.5 first:pt-0">
                                 <div class="min-w-0">
                                     <p class="font-medium text-ink">
-                                        {{ $selectedInvoice->number }}
+                                        {{ $selectedInvoice->displayNumber() }}
                                         <span
                                             class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $selectedInvoice->docentry }}</span>
                                     </p>

@@ -108,6 +108,19 @@ it('shows all collection events to a supervisor', function () {
         ->assertSee($scenario['invoiceTwo']->number);
 });
 
+it('shows the invoice reference instead of the number when available', function () {
+    $scenario = collectionPageScenario();
+
+    $scenario['invoiceOne']->update(['num_at_card' => 'REF-PAGO-01']);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collections')
+        ->assertSee('REF-PAGO-01')
+        ->assertDontSee($scenario['invoiceOne']->number)
+        ->assertSee($scenario['invoiceTwo']->number);
+});
+
 it('filters collection events by search, status, seller, currency and date', function () {
     $scenario = collectionPageScenario();
 

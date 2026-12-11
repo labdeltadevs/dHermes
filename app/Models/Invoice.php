@@ -18,6 +18,7 @@ use Illuminate\Support\Carbon;
  * @property string $tenant_id
  * @property string $docentry
  * @property string $number
+ * @property string|null $num_at_card
  * @property string|null $series
  * @property string $customer_id
  * @property string|null $sales_rep_id
@@ -41,6 +42,7 @@ use Illuminate\Support\Carbon;
     'tenant_id',
     'docentry',
     'number',
+    'num_at_card',
     'series',
     'customer_id',
     'sales_rep_id',
@@ -122,6 +124,17 @@ class Invoice extends Model
     public function applications(): HasMany
     {
         return $this->hasMany(ReceiptApplication::class);
+    }
+
+    /**
+     * Identificador visible de la factura en el flujo de cobro y reportes:
+     * la referencia del cliente (NumAtCard) con respaldo en el número SAP.
+     */
+    public function displayNumber(): string
+    {
+        $reference = trim((string) $this->num_at_card);
+
+        return $reference !== '' ? $reference : (string) $this->number;
     }
 
     public function isOpen(): bool
