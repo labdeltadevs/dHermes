@@ -339,11 +339,64 @@ it('updates the payment method from the reports combobox autosave', function () 
     Livewire::test('pages::collection-reports')
         ->assertOk()
         ->assertSee($scenario['peer']->name)
-        ->set('paymentMethodDraft.'.$event->id, PaymentMethod::Qr->value)
-        ->call('updatePaymentMethod', $event->id)
-        ->assertSet('paymentMethodDraft', []);
+        ->call('updatePaymentMethod', $event->id, PaymentMethod::Qr->value)
+        ->assertHasNoErrors()
+        ->assertSeeHtml('id="report-group-qr"')
+        ->assertDontSeeHtml('id="report-group-cash"');
 
     expect($event->fresh()->payment_method)->toBe(PaymentMethod::Qr);
+});
+
+it('accepts a payment method correction to the current method without changes', function () {
+    $scenario = deliveredByScenario();
+
+    $event = CollectionEvent::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'invoice_id' => $scenario['invoice']->id,
+        'seller_user_id' => $scenario['seller']->id,
+        'delivered_by_user_id' => $scenario['peer']->id,
+        'amount' => 100,
+        'currency' => 'BOB',
+        'payment_method' => PaymentMethod::Cash,
+        'collected_on' => now()->toDateString(),
+        'status' => CollectionStatus::Accepted,
+        'number' => 47,
+        'number_code' => 'DLV-000000047',
+    ]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->call('updatePaymentMethod', $event->id, PaymentMethod::Cash->value)
+        ->assertHasNoErrors();
+
+    expect($event->fresh()->payment_method)->toBe(PaymentMethod::Cash);
+});
+
+it('rejects an invalid payment method correction from the reports combobox', function () {
+    $scenario = deliveredByScenario();
+
+    $event = CollectionEvent::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'invoice_id' => $scenario['invoice']->id,
+        'seller_user_id' => $scenario['seller']->id,
+        'delivered_by_user_id' => $scenario['peer']->id,
+        'amount' => 100,
+        'currency' => 'BOB',
+        'payment_method' => PaymentMethod::Cash,
+        'collected_on' => now()->toDateString(),
+        'status' => CollectionStatus::Accepted,
+        'number' => 48,
+        'number_code' => 'DLV-000000048',
+    ]);
+
+    $this->actingAs($scenario['supervisor']);
+
+    Livewire::test('pages::collection-reports')
+        ->call('updatePaymentMethod', $event->id, 'bitcoin')
+        ->assertHasErrors('payment_method');
+
+    expect($event->fresh()->payment_method)->toBe(PaymentMethod::Cash);
 });
 
 it('shows the deliverer in the PDF and XLSX exports', function () {

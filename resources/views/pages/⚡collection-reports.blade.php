@@ -35,9 +35,6 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     /** @var list<string> */
     public array $currency = [];
 
-    /** @var array<string, string> */
-    public array $paymentMethodDraft = [];
-
     public string $exportNotice = '';
 
     public string $proofEventId = '';
@@ -95,35 +92,27 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
     /**
      * Autoguardado del combobox de método de pago (solo administradores/supervisores).
      */
-    public function updatePaymentMethod(string $eventId, ?string $method = null): void
+    public function updatePaymentMethod(string $eventId, string $method): void
     {
         $user = auth()->user();
 
         abort_unless($user instanceof User, 403);
 
-        $method ??= $this->paymentMethodDraft[$eventId] ?? null;
-
-        if ($method === null || $method === '') {
+        if ($method === '') {
             return;
         }
 
         $event = app(CollectionQuery::class)->for($user)->find($eventId);
 
         if ($event === null) {
-            unset($this->paymentMethodDraft[$eventId]);
-
             return;
         }
 
         try {
             app(CorrectCollectionPaymentMethod::class)->handle($user, $event, $method);
 
-            unset($this->paymentMethodDraft[$eventId]);
-
             session()->flash('status', 'Método de pago actualizado.');
         } catch (\Illuminate\Validation\ValidationException $exception) {
-            unset($this->paymentMethodDraft[$eventId]);
-
             $this->addError('payment_method', $exception->errors()['payment_method'][0] ?? 'No se pudo actualizar el método de pago.');
         }
     }
@@ -601,6 +590,12 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
     {{-- Segmento 3: Tablas colapsables por método de pago --}}
     <div wire:loading.class="opacity-60 transition-opacity" class="space-y-4">
+        @error('payment_method')
+            <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+                {{ $message }}
+            </div>
+        @enderror
+
         @forelse ($groups as $group)
             @php
                 $groupCurrencyTotals = $group['events']->groupBy('currency');
@@ -796,9 +791,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                                                 class="whitespace-nowrap border-b border-black/[0.05] px-4 py-3 align-middle">
                                                 @if ($canCorrectMethod)
                                                     <select aria-label="Método de pago"
-                                                        wire:model.live="paymentMethodDraft.{{ $event->id }}"
-                                                        wire:change="updatePaymentMethod('{{ $event->id }}')"
-                                                        class="select w-40 text-xs">
+                                                        wire:change="updatePaymentMethod('{{ $event->id }}', $event.target.value)"
+                                                        wire:loading.attr="disabled" wire:target="updatePaymentMethod"
+                                                        class="select w-40 text-xs disabled:cursor-not-allowed disabled:opacity-60">
                                                         @foreach (\App\Enums\PaymentMethod::cases() as $methodOption)
                                                             <option value="{{ $methodOption->value }}"
                                                                 @selected($methodOption->value === $event->payment_method->value)>
