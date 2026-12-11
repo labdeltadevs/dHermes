@@ -740,6 +740,51 @@ it('shows the transfer voucher field only for methods that require it', function
         ->assertSee('Id. Transferencia / Voucher');
 });
 
+it('loads the invoice list in batches of twenty', function () {
+    $tenant = tenantContext(['code' => 'PAG', 'local_currency' => 'BOB']);
+    $rep = SalesRep::factory()->create(['tenant_id' => $tenant->id]);
+    $seller = memberFor($tenant, TenantRole::Seller, salesRep: $rep, city: 'Santa Cruz');
+
+    $customer = Customer::factory()->create([
+        'tenant_id' => $tenant->id,
+        'sales_rep_id' => $rep->id,
+        'name' => 'Cliente Paginado',
+        'cardcode' => 'C-PAG-01',
+    ]);
+
+    foreach (range(1, 25) as $index) {
+        Invoice::factory()->create([
+            'tenant_id' => $tenant->id,
+            'customer_id' => $customer->id,
+            'sales_rep_id' => $rep->id,
+            'number' => 'FAC-PAG-'.str_pad((string) $index, 3, '0', STR_PAD_LEFT),
+            'currency' => 'BOB',
+            'total' => 100 + $index,
+            'balance' => 100 + $index,
+            'due_date' => now()->addDays($index)->toDateString(),
+        ]);
+    }
+
+    $this->actingAs($seller);
+
+    Livewire::test('pages::collection-create')
+        ->assertSee('Mostrando 20 de 25 facturas')
+        ->assertSee('FAC-PAG-001')
+        ->assertDontSee('FAC-PAG-025')
+        ->call('showMoreInvoices')
+        ->assertSet('invoiceLimit', 40)
+        ->assertSee('FAC-PAG-025')
+        ->assertDontSee('Mostrando 20 de 25 facturas');
+
+    Livewire::test('pages::collection-create')
+        ->call('showMoreInvoices')
+        ->assertSet('invoiceLimit', 40)
+        ->set('invoiceSearch', 'FAC-PAG-025')
+        ->assertSet('invoiceLimit', 20)
+        ->assertSee('FAC-PAG-025')
+        ->assertDontSee('FAC-PAG-001');
+});
+
 it('finds a block by any of its invoices and reports all invoice numbers', function () {
     $scenario = collectionBlockScenario();
     $this->actingAs($scenario['seller']);

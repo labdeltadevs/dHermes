@@ -28,6 +28,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public string $invoiceSearch = '';
 
+    public int $invoiceLimit = 20;
+
     public string $invoiceId = '';
 
     /** @var list<string> */
@@ -125,6 +127,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $this->voucherCode = '';
         $this->sharedPaymentMethod = '';
         $this->sharedVoucherCode = '';
+        $this->invoiceLimit = 20;
         $this->proof = null;
         $this->payments = [];
         $this->expectedTotals = [(string) $invoice->customer_id => $this->selectedTotal];
@@ -197,7 +200,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public function changeInvoice(): void
     {
-        $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'sharedPaymentMethod', 'sharedVoucherCode', 'proof', 'payments', 'expectedTotals', 'confirmed', 'duplicateConfirmed', 'showConfirmation']);
+        $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'sharedPaymentMethod', 'sharedVoucherCode', 'proof', 'payments', 'expectedTotals', 'confirmed', 'duplicateConfirmed', 'showConfirmation', 'invoiceSearch', 'invoiceLimit']);
         $this->resetValidation();
         Gate::authorize('viewAny', Invoice::class);
     }
@@ -345,6 +348,22 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         foreach (array_keys($this->payments) as $customerId) {
             $this->payments[(string) $customerId]['payment_method'] = $value;
         }
+    }
+
+    /**
+     * Vuelve al primer tramo del listado al cambiar la búsqueda.
+     */
+    public function updatedInvoiceSearch(): void
+    {
+        $this->invoiceLimit = 20;
+    }
+
+    /**
+     * Carga el siguiente tramo de facturas en el listado.
+     */
+    public function showMoreInvoices(): void
+    {
+        $this->invoiceLimit += 20;
     }
 
     /**
@@ -697,11 +716,14 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         $tenantLocalCurrency = Tenant::query()->whereKey($membership->tenant_id)->value('local_currency');
 
-        $invoices = $canCreate
+        $invoiceQuery = $canCreate
             ? app(SellerPortfolioQuery::class)
                 ->filtered($user, ['search' => $this->invoiceSearch, 'sort' => 'due_asc'])
-                ->limit(20)
-                ->get()
+            : null;
+
+        $invoiceTotal = $invoiceQuery?->count() ?? 0;
+        $invoices = $invoiceQuery !== null
+            ? $invoiceQuery->limit($this->invoiceLimit)->get()
             : collect();
 
         $tenantId = (string) $membership->tenant_id;
@@ -754,6 +776,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             'blockTotal' => (float) $this->selectedTotal,
             'tenantLocalCurrency' => is_string($tenantLocalCurrency) ? $tenantLocalCurrency : null,
             'invoices' => $invoices,
+            'invoiceTotal' => $invoiceTotal,
             'canCreate' => $canCreate,
             'today' => now()->toDateString(),
             'deliverers' =>
@@ -844,7 +867,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     {{-- ═════════════ PASO 1 · Selección de facturas ═════════════ --}}
     @if (!$showConfirmation)
         <section class="card">
-            <div class="space-y-4 border-b border-line p-4 sm:p-6">
+            <div class="space-y-4 border-b border-line p-4">
                 <div>
                     <h2 class="text-sm font-semibold text-ink">Selecciona una o varias facturas</h2>
                 </div>
@@ -891,7 +914,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                     </div>
                 </div>
             @else
-                <div class="space-y-3 p-4 sm:space-y-4 sm:p-6">
+                <div class="space-y-3 p-4 sm:space-y-4">
                     @error('invoices')
                         <p class="field-error">{{ $message }}</p>
                     @enderror
@@ -972,7 +995,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                     @endif
 
                     {{-- ─────────── Lista de facturas ─────────── --}}
-                    <div class="space-y-1.5 transition-opacity sm:max-h-[56dvh] sm:overflow-y-auto sm:overscroll-contain sm:pr-1"
+                    <div class="space-y-1 transition-opacity sm:max-h-[56dvh] sm:overflow-y-auto sm:overscroll-contain sm:pr-1"
                         wire:loading.class="opacity-50" wire:target="invoiceSearch" role="group"
                         aria-label="Facturas disponibles">
                         @forelse ($invoices as $option)
@@ -989,7 +1012,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                             <button type="button" wire:key="invoice-option-{{ $option->id }}"
                                 wire:click="toggleInvoiceSelection('{{ $option->id }}')"
                                 @disabled($isBlocked) aria-pressed="{{ $isSelected ? 'true' : 'false' }}"
-                                class="flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition
+                                class="flex w-full items-start gap-2.5 rounded-xl border p-2 text-left transition
                         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1
                         disabled:cursor-not-allowed disabled:opacity-50 sm:gap-3 sm:px-3.5
                         {{ $isSelected
@@ -1057,6 +1080,20 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 <p class="text-xs text-muted">Prueba con otro número, documento o cliente.</p>
                             </div>
                         @endforelse
+
+                        @if ($invoices->count() < $invoiceTotal)
+                            <div class="flex flex-col items-center gap-2">
+                                <p class="text-xs text-muted">
+                                    Mostrando {{ $invoices->count() }} de {{ $invoiceTotal }} facturas
+                                </p>
+                                <button type="button" wire:click="showMoreInvoices"
+                                    wire:loading.attr="disabled" wire:target="showMoreInvoices"
+                                    class="btn btn-outline w-full justify-center disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto">
+                                    <span wire:loading.remove wire:target="showMoreInvoices">Mostrar más</span>
+                                    <span wire:loading wire:target="showMoreInvoices">Cargando…</span>
+                                </button>
+                            </div>
+                        @endif
                     </div>
                 </div>
 
