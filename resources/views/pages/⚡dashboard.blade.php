@@ -39,6 +39,7 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
             'canApprove' => $isSuperior,
             'canManageTenant' => $membership?->role?->canManageTenant() ?? false,
             'canCreateFlash' => $user->can(Permission::CollectionsCreateFlash->value),
+            'canViewReports' => $user->can(Permission::CollectionsView->value),
             'isSeller' => $isSeller && !$isSuperior,
             'isSuperior' => $isSuperior,
             'today' => $today,
@@ -163,7 +164,7 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
             array_filter([
                 $canCreateFlash
                     ? [
-                        'label' => 'Cobros flash',
+                        'label' => 'Cobro flash',
                         'icon' => 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
                         'route' => route('collections.flash'),
                         'primary' => true,
@@ -171,7 +172,7 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                     : null,
                 $membership?->role->sells()
                     ? [
-                        'label' => 'Registrar cobro',
+                        'label' => 'Cobro Regular',
                         'icon' =>
                             'M12 8v8m-4-4h8M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z',
                         'route' => route('collections.create'),
@@ -184,6 +185,14 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                     'route' => route('portfolio'),
                     'primary' => true,
                 ],
+                $canViewReports
+                    ? [
+                        'label' => 'Reportes',
+                        'icon' => 'M3 3v18h18M7 15l4-4 3 3 5-6',
+                        'route' => route('collections.report'),
+                        'primary' => false,
+                    ]
+                    : null,
                 $canManageTenant
                     ? [
                         'label' => 'Gestionar usuarios',

@@ -42,6 +42,7 @@ use Illuminate\Support\Collection;
  * @property string|null $rejection_reason
  * @property string|null $notes
  * @property string|null $voucher_code
+ * @property int $voucher_item
  * @property string|null $proof_disk
  * @property string|null $proof_path
  * @property string|null $proof_original_name
@@ -74,6 +75,7 @@ use Illuminate\Support\Collection;
     'rejection_reason',
     'notes',
     'voucher_code',
+    'voucher_item',
     'proof_disk',
     'proof_path',
     'proof_original_name',
@@ -100,6 +102,7 @@ class CollectionEvent extends Model implements Verifiable
             'verification_version' => 'integer',
             'status' => CollectionStatus::class,
             'reviewed_at' => 'datetime',
+            'voucher_item' => 'integer',
             'proof_size' => 'integer',
         ];
     }

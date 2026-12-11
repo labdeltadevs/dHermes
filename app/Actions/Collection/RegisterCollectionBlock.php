@@ -58,12 +58,15 @@ final class RegisterCollectionBlock
             'collected_on' => ['required', 'date'],
             'kind' => ['nullable', Rule::enum(CollectionKind::class)],
             'notes' => ['nullable', 'string', 'max:1000'],
+            'voucher_item' => ['nullable', 'integer', 'min:0'],
             'voucher_code' => [
                 'nullable',
                 'string',
                 'max:64',
                 Rule::unique('collection_events', 'voucher_code')
-                    ->where(fn ($query) => $query->where('tenant_id', $tenantId)),
+                    ->where(fn ($query) => $query
+                        ->where('tenant_id', $tenantId)
+                        ->where('voucher_item', (int) ($data['voucher_item'] ?? 0))),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
         ])->validate();
@@ -110,6 +113,7 @@ final class RegisterCollectionBlock
         }
 
         $voucherCode = trim((string) ($validated['voucher_code'] ?? ''));
+        $voucherItem = (int) ($validated['voucher_item'] ?? 0);
 
         if ($paymentMethod !== PaymentMethod::Cash
             && $paymentMethod !== PaymentMethod::Qr
@@ -177,7 +181,7 @@ final class RegisterCollectionBlock
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $tenant, $tenantId, $invoices, $normalizedIds, $isBlock, $singleAmount, $kind, $paymentMethod, $currency, $deliveredById, $voucherCode, $validated, $autoAccept, $proof, $storage, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $tenant, $tenantId, $invoices, $normalizedIds, $isBlock, $singleAmount, $kind, $paymentMethod, $currency, $deliveredById, $voucherCode, $voucherItem, $validated, $autoAccept, $proof, $storage, &$storedPath): CollectionEvent {
                 $lockedById = Invoice::query()
                     ->withoutGlobalScope('tenant')
                     ->where('tenant_id', $tenantId)
@@ -267,6 +271,7 @@ final class RegisterCollectionBlock
                         ? $validated['notes']
                         : null,
                     'voucher_code' => $voucherCode,
+                    'voucher_item' => $voucherItem,
                 ]);
 
                 $lineRows = [];

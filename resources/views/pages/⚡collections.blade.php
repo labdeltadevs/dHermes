@@ -84,11 +84,25 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         $this->resetValidation();
     }
 
-    public function onCollectionCreated(): void
+    public function onCollectionCreated(mixed $collectionCount = 1): void
     {
+        if (is_array($collectionCount)) {
+            $collectionCount = $collectionCount['collectionCount'] ?? $collectionCount['count'] ?? 1;
+        } elseif (is_object($collectionCount)) {
+            $collectionCount = $collectionCount->collectionCount ?? $collectionCount->count ?? 1;
+        }
+
+        $count = is_numeric($collectionCount) ? (int) $collectionCount : 1;
+
+        if ($count < 1) {
+            $count = 1;
+        }
+
         $this->showCreateModal = false;
         $this->createInvoiceId = '';
-        $this->feedback = 'Cobro registrado correctamente.';
+        $this->feedback = $count === 1
+            ? 'Cobro registrado correctamente.'
+            : "{$count} cobros registrados correctamente.";
         $this->resetPage();
     }
 
@@ -115,7 +129,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         $isPending = $event->status === CollectionStatus::Pending;
         $isAwaitingDocnum = $event->status === CollectionStatus::Accepted && $event->erp_docnum === null;
 
-        if (! $isPending && ! $isAwaitingDocnum) {
+        if (!$isPending && !$isAwaitingDocnum) {
             $this->addError('status', 'Esta cobranza ya no requiere revisión.');
 
             return;
@@ -145,15 +159,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 
         $this->validate(
             [
-                'erpDocnum' => [
-                    'required',
-                    'string',
-                    'max:32',
-                    'regex:/^\d+$/',
-                    Rule::unique('collection_events', 'erp_docnum')
-                        ->where(fn ($query) => $query->where('tenant_id', $event->tenant_id))
-                        ->ignore($event->id),
-                ],
+                'erpDocnum' => ['required', 'string', 'max:32', 'regex:/^\d+$/', Rule::unique('collection_events', 'erp_docnum')->where(fn($query) => $query->where('tenant_id', $event->tenant_id))->ignore($event->id)],
                 'fundsReceived' => ['accepted'],
             ],
             [
@@ -294,12 +300,8 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         $isApprover = $membership->role->canApprove();
         $canCreate = $membership->role->sells();
         $canCreateFlash = $user->can(Permission::CollectionsCreateFlash->value);
-        $actionEvent = $this->pendingActionEventId !== ''
-            ? $query->for($user)->find($this->pendingActionEventId)
-            : null;
-        $cancelEvent = $this->cancelEventId !== ''
-            ? $query->for($user)->find($this->cancelEventId)
-            : null;
+        $actionEvent = $this->pendingActionEventId !== '' ? $query->for($user)->find($this->pendingActionEventId) : null;
+        $cancelEvent = $this->cancelEventId !== '' ? $query->for($user)->find($this->cancelEventId) : null;
         $actionMode = $actionEvent?->status === CollectionStatus::Pending ? 'review' : 'docnum';
 
         return $this->view()->with([
@@ -317,7 +319,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                     ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
                     ->where('active', true)
                     ->get()
-                    ->map(fn (TenantUser $membership): ?User => $membership->user)
+                    ->map(fn(TenantUser $membership): ?User => $membership->user)
                     ->filter()
                     ->unique('id')
                     ->sortBy('name')
@@ -364,7 +366,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         'cancelled' => 'bg-neutral-200 text-neutral-700',
     ];
     $paymentLabels = collect(\App\Enums\PaymentMethod::cases())
-        ->mapWithKeys(fn (\App\Enums\PaymentMethod $method): array => [$method->value => $method->label()])
+        ->mapWithKeys(fn(\App\Enums\PaymentMethod $method): array => [$method->value => $method->label()])
         ->all();
     $kindLabels = [
         'full' => 'Total',
@@ -386,8 +388,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
             <a href="{{ route('collections.report') }}" wire:navigate class="btn btn-outline">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
                     aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round"
-                        d="M3 3v18h18M7 15l4-4 3 3 5-6" />
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M7 15l4-4 3 3 5-6" />
                 </svg>
                 Reportes
             </a>
@@ -400,19 +401,22 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 
             @if ($canCreateFlash)
                 <a href="{{ route('collections.flash') }}" wire:navigate class="btn btn-outline">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
+                        aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round"
+                            d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
                     </svg>
-                    Cobros flash
+                    Cobro Flash
                 </a>
             @endif
 
             @if ($canCreate)
                 <button type="button" wire:click="openCreateModal" class="btn btn-primary">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
+                        aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
                     </svg>
-                    Nuevo cobro
+                    Cobro Regular
                 </button>
             @endif
         </div>
@@ -527,14 +531,9 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
     @endif
 
     @if ($cancelEvent instanceof CollectionEvent)
-        <div
-            class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="cancel-panel-title"
-            wire:click.self="closeCancelPanel"
-            wire:keydown.escape.window="closeCancelPanel"
-        >
+        <div class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog" aria-modal="true" aria-labelledby="cancel-panel-title" wire:click.self="closeCancelPanel"
+            wire:keydown.escape.window="closeCancelPanel">
             <section id="cancel-panel"
                 class="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl border border-rose-200 bg-surface shadow-pop sm:rounded-3xl">
                 <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
@@ -555,16 +554,20 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                     <dl class="grid gap-3 rounded-xl border border-line bg-surface p-4 text-sm sm:grid-cols-2">
                         <div>
                             <dt class="text-xs font-medium text-muted">N° de cobranza</dt>
-                            <dd class="mt-0.5 font-mono text-xs font-semibold text-ink">{{ $cancelEvent->number_code ?? '—' }}</dd>
+                            <dd class="mt-0.5 font-mono text-xs font-semibold text-ink">
+                                {{ $cancelEvent->number_code ?? '—' }}</dd>
                         </div>
                         <div>
-                            <dt class="text-xs font-medium text-muted">{{ $cancelEvent->isBlock() ? 'Facturas' : 'Factura' }}</dt>
-                            <dd class="mt-0.5 break-words font-semibold text-ink">{{ $cancelEvent->blockInvoiceNumbers() ?: '—' }}</dd>
+                            <dt class="text-xs font-medium text-muted">
+                                {{ $cancelEvent->isBlock() ? 'Facturas' : 'Factura' }}</dt>
+                            <dd class="mt-0.5 break-words font-semibold text-ink">
+                                {{ $cancelEvent->blockInvoiceNumbers() ?: '—' }}</dd>
                         </div>
                         <div>
                             <dt class="text-xs font-medium text-muted">Cliente</dt>
                             <dd class="mt-0.5 font-semibold text-ink">
-                                {{ $cancelEvent->invoice?->customer?->name ?? $cancelEvent->flash_customer_name ?? '—' }}</dd>
+                                {{ $cancelEvent->invoice?->customer?->name ?? ($cancelEvent->flash_customer_name ?? '—') }}
+                            </dd>
                         </div>
                         <div>
                             <dt class="text-xs font-medium text-muted">Monto</dt>
@@ -608,25 +611,22 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
     @endif
 
     @if ($actionEvent instanceof CollectionEvent)
-        <div
-            class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="action-panel-title"
-            wire:click.self="closeActionPanel"
-            wire:keydown.escape.window="closeActionPanel"
-        >
+        <div class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog" aria-modal="true" aria-labelledby="action-panel-title" wire:click.self="closeActionPanel"
+            wire:keydown.escape.window="closeActionPanel">
             <section id="action-panel"
                 class="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-sky-200 bg-surface shadow-pop sm:rounded-3xl">
                 <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
-                <div>
+                    <div>
                         <h2 id="action-panel-title" class="text-lg font-semibold text-ink">
                             {{ $actionMode === 'docnum' ? 'Registrar DocNum' : 'Revisar cobranza' }}</h2>
                         <p class="mt-1 text-sm text-muted">
                             @if ($actionMode === 'docnum')
-                                Este cobro fue aceptado automáticamente. Cuando lo registres en el ERP, ingresa el DocNum para conciliarlo.
+                                Este cobro fue aceptado automáticamente. Cuando lo registres en el ERP, ingresa el
+                                DocNum para conciliarlo.
                             @else
-                                Verifica los datos y confirma la entrega física. Registra el cobro en el ERP y luego ingresa el
+                                Verifica los datos y confirma la entrega física. Registra el cobro en el ERP y luego
+                                ingresa el
                                 DocNum para aceptarlo.
                             @endif
                         </p>
@@ -639,197 +639,204 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                 </header>
 
                 <div class="overflow-y-auto p-5 sm:p-6">
-            <dl class="grid gap-3 rounded-xl border border-line bg-surface p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-                <div class="sm:col-span-2 lg:col-span-3">
-                    <dt class="text-xs font-medium text-muted">N° de cobranza</dt>
-                    <dd class="mt-1 flex items-center gap-2" x-data="{ copied: false }">
-                        <code
-                            class="rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-base font-semibold tracking-tight text-ink">{{ $actionEvent->number_code ?? '—' }}</code>
-                        @if ($actionEvent->number_code)
-                            <button type="button"
-                                x-on:click="navigator.clipboard.writeText('{{ $actionEvent->number_code }}'); copied = true; setTimeout(() => copied = false, 1500)"
-                                class="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs font-semibold text-muted transition hover:bg-black/[0.03] hover:text-ink">
-                                <svg class="size-3.5" fill="none" stroke="currentColor" stroke-width="1.8"
-                                    viewBox="0 0 24 24" aria-hidden="true">
-                                    <path stroke-linecap="round" stroke-linejoin="round"
-                                        d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 0 0-3.375-3.375h-1.5a1.125 1.125 0 0 1-1.125-1.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H9.75" />
+                    <dl
+                        class="grid gap-3 rounded-xl border border-line bg-surface p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                        <div class="sm:col-span-2 lg:col-span-3">
+                            <dt class="text-xs font-medium text-muted">N° de cobranza</dt>
+                            <dd class="mt-1 flex items-center gap-2" x-data="{ copied: false }">
+                                <code
+                                    class="rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-base font-semibold tracking-tight text-ink">{{ $actionEvent->number_code ?? '—' }}</code>
+                                @if ($actionEvent->number_code)
+                                    <button type="button"
+                                        x-on:click="navigator.clipboard.writeText('{{ $actionEvent->number_code }}'); copied = true; setTimeout(() => copied = false, 1500)"
+                                        class="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs font-semibold text-muted transition hover:bg-black/[0.03] hover:text-ink">
+                                        <svg class="size-3.5" fill="none" stroke="currentColor"
+                                            stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round"
+                                                d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 0 0-3.375-3.375h-1.5a1.125 1.125 0 0 1-1.125-1.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H9.75" />
+                                        </svg>
+                                        <span x-show="!copied">Copiar</span>
+                                        <span x-show="copied" x-cloak>Copiado</span>
+                                    </button>
+                                @endif
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">
+                                {{ $actionEvent->isBlock() ? 'Facturas' : 'Factura' }}</dt>
+                            <dd class="mt-0.5 break-words font-semibold text-ink">
+                                {{ $actionEvent->blockInvoiceNumbers() ?: '—' }}</dd>
+                            <dd class="font-mono text-[11px] text-black/40">
+                                {{ $actionEvent->isBlock() ? $actionEvent->blockInvoiceCount() . ' facturas del bloque' : $actionEvent->invoice?->docentry ?? ($actionEvent->isFlash() ? 'Cobro flash' : '—') }}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Cliente</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">
+                                {{ $actionEvent->invoice?->customer?->name ?? ($actionEvent->flash_customer_name ?? '—') }}
+                            </dd>
+                            <dd class="font-mono text-[11px] text-black/40">
+                                {{ $actionEvent->invoice?->customer?->cardcode ?? ($actionEvent->flash_cardcode ?? '—') }}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Vendedor</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->seller?->name ?? '—' }}</dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Monto</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->currency }}
+                                {{ $money($actionEvent->amount) }}</dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Fecha de cobro</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">
+                                {{ $actionEvent->collected_on?->format('d/m/Y') ?? '—' }}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Método</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">
+                                {{ $paymentLabels[$actionEvent->payment_method->value] ?? $actionEvent->payment_method->value }}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Tipo</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">
+                                {{ $kindLabels[$actionEvent->kind->value] ?? $actionEvent->kind->value }}</dd>
+                        </div>
+                        <div>
+                            <dt class="text-xs font-medium text-muted">Voucher</dt>
+                            <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->voucher_code ?? '—' }}</dd>
+                        </div>
+                        <div class="sm:col-span-2 lg:col-span-1">
+                            <dt class="text-xs font-medium text-muted">Comprobante adjunto</dt>
+                            <dd class="mt-0.5">
+                                @if ($actionEvent->proof_path)
+                                    <button type="button" wire:click="openProof('{{ $actionEvent->id }}')"
+                                        class="font-semibold text-brand-700 hover:text-brand-800">
+                                        Ver comprobante
+                                    </button>
+                                @else
+                                    <span class="text-muted">—</span>
+                                @endif
+                            </dd>
+                        </div>
+                        @if ($actionEvent->notes)
+                            <div class="sm:col-span-2 lg:col-span-3">
+                                <dt class="text-xs font-medium text-muted">Notas</dt>
+                                <dd class="mt-0.5 text-ink">{{ $actionEvent->notes }}</dd>
+                            </div>
+                        @endif
+                    </dl>
+
+                    @if ($actionMode === 'docnum')
+                        <div class="mt-5 rounded-xl border border-sky-200 bg-sky-50/60 p-4">
+                            <h3 class="text-sm font-semibold text-ink">Registrar DocNum del ERP</h3>
+                            <p class="mt-1 text-xs text-muted">
+                                Ingresa el DocNum con el que quedó registrado este cobro en SAP. No cambia el estado del
+                                cobro.
+                            </p>
+
+                            <div class="mt-3">
+                                <label for="erp-docnum" class="label">DocNum ERP</label>
+                                <input id="erp-docnum" type="text" inputmode="numeric" wire:model="erpDocnum"
+                                    placeholder="Ej. 100341331" class="input" autocomplete="off">
+
+                                @error('erpDocnum')
+                                    <p class="field-error">{{ $message }}</p>
+                                @enderror
+
+                                @error('status')
+                                    <p class="field-error">{{ $message }}</p>
+                                @enderror
+                            </div>
+
+                            <button type="button" wire:click="registerDocnum" wire:loading.attr="disabled"
+                                class="mt-4 inline-flex w-full items-center justify-center gap-2 btn btn-dark">
+                                <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"
+                                    viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
                                 </svg>
-                                <span x-show="!copied">Copiar</span>
-                                <span x-show="copied" x-cloak>Copiado</span>
+                                Registrar DocNum
                             </button>
-                        @endif
-                    </dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">{{ $actionEvent->isBlock() ? 'Facturas' : 'Factura' }}</dt>
-                    <dd class="mt-0.5 break-words font-semibold text-ink">{{ $actionEvent->blockInvoiceNumbers() ?: '—' }}</dd>
-                    <dd class="font-mono text-[11px] text-black/40">{{ $actionEvent->isBlock() ? $actionEvent->blockInvoiceCount().' facturas del bloque' : ($actionEvent->invoice?->docentry ?? ($actionEvent->isFlash() ? 'Cobro flash' : '—')) }}</dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Cliente</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->invoice?->customer?->name ?? $actionEvent->flash_customer_name ?? '—' }}</dd>
-                    <dd class="font-mono text-[11px] text-black/40">
-                        {{ $actionEvent->invoice?->customer?->cardcode ?? $actionEvent->flash_cardcode ?? '—' }}</dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Vendedor</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->seller?->name ?? '—' }}</dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Monto</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->currency }}
-                        {{ $money($actionEvent->amount) }}</dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Fecha de cobro</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->collected_on?->format('d/m/Y') ?? '—' }}
-                    </dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Método</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">
-                        {{ $paymentLabels[$actionEvent->payment_method->value] ?? $actionEvent->payment_method->value }}
-                    </dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Tipo</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">
-                        {{ $kindLabels[$actionEvent->kind->value] ?? $actionEvent->kind->value }}</dd>
-                </div>
-                <div>
-                    <dt class="text-xs font-medium text-muted">Voucher</dt>
-                    <dd class="mt-0.5 font-semibold text-ink">{{ $actionEvent->voucher_code ?? '—' }}</dd>
-                </div>
-                <div class="sm:col-span-2 lg:col-span-1">
-                    <dt class="text-xs font-medium text-muted">Comprobante adjunto</dt>
-                    <dd class="mt-0.5">
-                        @if ($actionEvent->proof_path)
-                            <button type="button" wire:click="openProof('{{ $actionEvent->id }}')"
-                                class="font-semibold text-brand-700 hover:text-brand-800">
-                                Ver comprobante
-                            </button>
-                        @else
-                            <span class="text-muted">—</span>
-                        @endif
-                    </dd>
-                </div>
-                @if ($actionEvent->notes)
-                    <div class="sm:col-span-2 lg:col-span-3">
-                        <dt class="text-xs font-medium text-muted">Notas</dt>
-                        <dd class="mt-0.5 text-ink">{{ $actionEvent->notes }}</dd>
-                    </div>
-                @endif
-            </dl>
+                        </div>
+                    @else
+                        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+                            <div class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+                                <h3 class="text-sm font-semibold text-ink">Aceptar cobro</h3>
+                                <p class="mt-1 text-xs text-muted">
+                                    Ingresa el DocNum que se registró en el ERP para este cobro.
+                                </p>
 
-            @if ($actionMode === 'docnum')
-                <div class="mt-5 rounded-xl border border-sky-200 bg-sky-50/60 p-4">
-                    <h3 class="text-sm font-semibold text-ink">Registrar DocNum del ERP</h3>
-                    <p class="mt-1 text-xs text-muted">
-                        Ingresa el DocNum con el que quedó registrado este cobro en SAP. No cambia el estado del cobro.
-                    </p>
+                                <div class="mt-3">
+                                    <label for="erp-docnum" class="label">DocNum ERP</label>
+                                    <input id="erp-docnum" type="text" inputmode="numeric" wire:model="erpDocnum"
+                                        placeholder="Ej. 100341331" class="input" autocomplete="off">
 
-                    <div class="mt-3">
-                        <label for="erp-docnum" class="label">DocNum ERP</label>
-                        <input id="erp-docnum" type="text" inputmode="numeric" wire:model="erpDocnum"
-                            placeholder="Ej. 100341331" class="input" autocomplete="off">
+                                    @error('erpDocnum')
+                                        <p class="field-error">{{ $message }}</p>
+                                    @enderror
+                                </div>
 
-                        @error('erpDocnum')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
+                                <label for="funds-received" class="mt-4 flex items-start gap-2 text-sm text-ink">
+                                    <input id="funds-received" type="checkbox" wire:model="fundsReceived"
+                                        class="mt-0.5 size-4 rounded border-line text-emerald-600 focus:ring-emerald-500">
+                                    <span>Confirmo que recibí el efectivo o el comprobante de depósito del
+                                        vendedor.</span>
+                                </label>
 
-                        @error('status')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
+                                @error('fundsReceived')
+                                    <p class="field-error">{{ $message }}</p>
+                                @enderror
 
-                    <button type="button" wire:click="registerDocnum" wire:loading.attr="disabled"
-                        class="mt-4 inline-flex w-full items-center justify-center gap-2 btn btn-dark">
-                        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"
-                            viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                        </svg>
-                        Registrar DocNum
-                    </button>
-                </div>
-            @else
-                <div class="mt-5 grid gap-4 lg:grid-cols-2">
-                <div class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
-                    <h3 class="text-sm font-semibold text-ink">Aceptar cobro</h3>
-                    <p class="mt-1 text-xs text-muted">
-                        Ingresa el DocNum que se registró en el ERP para este cobro.
-                    </p>
+                                <button type="button" wire:click="acceptEvent" wire:loading.attr="disabled"
+                                    class="mt-4 inline-flex w-full items-center justify-center gap-2 btn btn-dark">
+                                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"
+                                        viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                                    </svg>
+                                    Aceptar cobro
+                                </button>
+                            </div>
 
-                    <div class="mt-3">
-                        <label for="erp-docnum" class="label">DocNum ERP</label>
-                        <input id="erp-docnum" type="text" inputmode="numeric" wire:model="erpDocnum"
-                            placeholder="Ej. 100341331" class="input" autocomplete="off">
+                            <div class="rounded-xl border border-rose-200 bg-rose-50/60 p-4">
+                                <h3 class="text-sm font-semibold text-ink">Rechazar cobro</h3>
+                                <p class="mt-1 text-xs text-muted">
+                                    Indica por qué la información del cobro no es válida.
+                                </p>
 
-                        @error('erpDocnum')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
+                                <div class="mt-3">
+                                    <label for="rejection-reason" class="label">Motivo del rechazo</label>
+                                    <textarea id="rejection-reason" wire:model="rejectionReason" rows="3"
+                                        placeholder="Explica por qué se rechaza el cobro" class="input"></textarea>
 
-                    <label for="funds-received" class="mt-4 flex items-start gap-2 text-sm text-ink">
-                        <input id="funds-received" type="checkbox" wire:model="fundsReceived"
-                            class="mt-0.5 size-4 rounded border-line text-emerald-600 focus:ring-emerald-500">
-                        <span>Confirmo que recibí el efectivo o el comprobante de depósito del vendedor.</span>
-                    </label>
+                                    @error('rejectionReason')
+                                        <p class="field-error">{{ $message }}</p>
+                                    @enderror
+                                </div>
 
-                    @error('fundsReceived')
-                        <p class="field-error">{{ $message }}</p>
-                    @enderror
-
-                    <button type="button" wire:click="acceptEvent" wire:loading.attr="disabled"
-                        class="mt-4 inline-flex w-full items-center justify-center gap-2 btn btn-dark">
-                        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"
-                            viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                        </svg>
-                        Aceptar cobro
-                    </button>
-                </div>
-
-                <div class="rounded-xl border border-rose-200 bg-rose-50/60 p-4">
-                    <h3 class="text-sm font-semibold text-ink">Rechazar cobro</h3>
-                    <p class="mt-1 text-xs text-muted">
-                        Indica por qué la información del cobro no es válida.
-                    </p>
-
-                    <div class="mt-3">
-                        <label for="rejection-reason" class="label">Motivo del rechazo</label>
-                        <textarea id="rejection-reason" wire:model="rejectionReason" rows="3"
-                            placeholder="Explica por qué se rechaza el cobro" class="input"></textarea>
-
-                        @error('rejectionReason')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <button type="button" wire:click="rejectEvent" wire:loading.attr="disabled"
-                        class="mt-4 inline-flex w-full items-center justify-center gap-2 btn btn-danger-soft">
-                        <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"
-                            viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                        Rechazar cobro
-                    </button>
-                </div>
-            </div>
-            @endif
+                                <button type="button" wire:click="rejectEvent" wire:loading.attr="disabled"
+                                    class="mt-4 inline-flex w-full items-center justify-center gap-2 btn btn-danger-soft">
+                                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"
+                                        viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round"
+                                            d="M6 18L18 6M6 6l12 12" />
+                                    </svg>
+                                    Rechazar cobro
+                                </button>
+                            </div>
+                        </div>
+                    @endif
                 </div>
             </section>
         </div>
     @endif
 
     @if ($proofEventId !== '' && $proofUrl !== '')
-        <div
-            class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="proof-preview-title"
-            wire:click.self="closeProof"
-            wire:keydown.escape.window="closeProof"
-        >
+        <div class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog" aria-modal="true" aria-labelledby="proof-preview-title" wire:click.self="closeProof"
+            wire:keydown.escape.window="closeProof">
             <section
                 class="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-line bg-surface shadow-pop sm:rounded-3xl">
                 <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
@@ -912,11 +919,14 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                         @php
                             $canCancel = auth()->user()->can('cancel', $event);
                             $showReview = $isApprover && $event->status === CollectionStatus::Pending;
-                            $showDocnum = $isApprover && $event->status === CollectionStatus::Accepted && $event->erp_docnum === null;
+                            $showDocnum =
+                                $isApprover &&
+                                $event->status === CollectionStatus::Accepted &&
+                                $event->erp_docnum === null;
                             $invoiceNumber = $event->blockInvoiceSummary();
                             $invoiceReference = $event->isBlock()
-                                ? $event->blockInvoiceCount().' facturas'
-                                : ($event->invoice?->docentry ?? ($event->isFlash() ? 'Cobro flash' : null));
+                                ? $event->blockInvoiceCount() . ' facturas'
+                                : $event->invoice?->docentry ?? ($event->isFlash() ? 'Cobro flash' : null);
                             $customerName = $event->invoice?->customer?->name ?? $event->flash_customer_name;
                             $customerCardcode = $event->invoice?->customer?->cardcode ?? $event->flash_cardcode;
                             $initial = mb_strtoupper(mb_substr($customerName ?? '—', 0, 1));
@@ -947,8 +957,7 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                                     <span
                                         class="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-[11px] font-bold text-white">{{ $initial }}</span>
                                     <div class="min-w-0">
-                                        <p class="truncate font-medium text-ink"
-                                            title="{{ $customerName }}">
+                                        <p class="truncate font-medium text-ink" title="{{ $customerName }}">
                                             {{ $customerName ?? '—' }}</p>
                                         <p class="mt-0.5 truncate font-mono text-[11px] text-black/40">
                                             {{ $customerCardcode ?? '' }}</p>
@@ -1047,8 +1056,8 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                                     <button type="button" wire:click="issueComprobante('{{ $event->id }}')"
                                         title="Emitir comprobante"
                                         class="inline-flex size-8 items-center justify-center rounded-lg text-sky-700 transition hover:bg-sky-50">
-                                        <svg class="size-4" fill="none" stroke="currentColor"
-                                            stroke-width="1.8" viewBox="0 0 24 24">
+                                        <svg class="size-4" fill="none" stroke="currentColor" stroke-width="1.8"
+                                            viewBox="0 0 24 24">
                                             <path stroke-linecap="round" stroke-linejoin="round"
                                                 d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0 1 10.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0 .229 2.523a1.125 1.125 0 0 1-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0 0 21 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 0 0-1.913-.247M16.5 1.5H9a2.25 2.25 0 0 0-2.25 2.25V15m0 3v2.25A2.25 2.25 0 0 0 9 22.5h6a2.25 2.25 0 0 0 2.25-2.25V15m0-3H9" />
                                         </svg>
@@ -1103,9 +1112,10 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
             <article wire:key="collection-card-{{ $event->id }}" class="card p-4">
                 <div class="flex items-start justify-between gap-3">
                     <div class="min-w-0">
-                        <p class="truncate text-sm font-semibold text-ink">{{ $event->invoice?->customer?->name ?? $event->flash_customer_name ?? '—' }}</p>
+                        <p class="truncate text-sm font-semibold text-ink">
+                            {{ $event->invoice?->customer?->name ?? ($event->flash_customer_name ?? '—') }}</p>
                         <p class="mt-0.5 text-xs text-muted">{{ $event->blockInvoiceSummary() }} ·
-                            {{ $event->invoice?->customer?->cardcode ?? $event->flash_cardcode ?? '' }}</p>
+                            {{ $event->invoice?->customer?->cardcode ?? ($event->flash_cardcode ?? '') }}</p>
                         <p class="mt-0.5 font-mono text-[11px] text-black/40">{{ $event->number_code ?? '—' }}</p>
                     </div>
                     <div class="shrink-0 text-right">
@@ -1230,39 +1240,27 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
     @endif
 
     @if ($showCreateModal)
-        <div
-            class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="create-collection-title"
-            wire:click.self="closeCreateModal"
-            wire:keydown.escape.window="closeCreateModal"
-        >
+        <div class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog" aria-modal="true" aria-labelledby="create-collection-title"
+            wire:click.self="closeCreateModal" wire:keydown.escape.window="closeCreateModal">
             <div
-                class="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-3xl bg-surface shadow-pop sm:rounded-3xl"
-            >
+                class="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-3xl bg-surface shadow-pop sm:rounded-3xl">
                 <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
                     <div>
                         <h2 id="create-collection-title" class="text-lg font-semibold text-ink">
                             Registrar cobro
                         </h2>
-                        <p class="mt-0.5 text-sm text-muted">
-                            Informa un cobro para una o varias facturas abiertas de tu cartera.
-                        </p>
                     </div>
 
                     <button type="button" wire:click="closeCreateModal"
                         class="text-sm font-medium text-muted transition hover:text-ink">
-                        Cerrar
+                        X
                     </button>
                 </header>
 
                 <div class="overflow-y-auto p-5 sm:p-6">
-                    <livewire:pages::collection-create
-                        :invoice="$createInvoiceId"
-                        :embedded="true"
-                        @collection-created="onCollectionCreated"
-                    />
+                    <livewire:pages::collection-create :invoice="$createInvoiceId" :embedded="true"
+                        @collection-created="onCollectionCreated" />
                 </div>
             </div>
         </div>

@@ -518,7 +518,7 @@ it('opens the create collection modal for sellers', function () {
     $this->actingAs($scenario['sellerOne']);
 
     Livewire::test('pages::collections')
-        ->assertSee('Nuevo cobro')
+        ->assertSee('Cobro Regular')
         ->call('openCreateModal')
         ->assertSet('showCreateModal', true)
         ->assertSee('Registrar cobro')
@@ -533,7 +533,7 @@ it('does not show the create button to roles that cannot sell', function () {
     $this->actingAs($scenario['supervisor']);
 
     Livewire::test('pages::collections')
-        ->assertDontSee('Nuevo cobro');
+        ->assertDontSee('Cobro Regular');
 });
 
 it('closes the modal and shows feedback after a collection is created', function () {
@@ -547,6 +547,23 @@ it('closes the modal and shows feedback after a collection is created', function
         ->assertSet('showCreateModal', false)
         ->assertSet('feedback', 'Cobro registrado correctamente.')
         ->assertSee('Cobro registrado correctamente.');
+});
+
+it('reports each created collection when several are registered from the modal', function () {
+    $scenario = collectionPageScenario();
+
+    $this->actingAs($scenario['sellerOne']);
+
+    Livewire::test('pages::collections')
+        ->call('openCreateModal')
+        ->call('onCollectionCreated', 2)
+        ->assertSet('showCreateModal', false)
+        ->assertSet('feedback', '2 cobros registrados correctamente.');
+
+    Livewire::test('pages::collections')
+        ->call('openCreateModal')
+        ->call('onCollectionCreated', ['collectionCount' => 3])
+        ->assertSet('feedback', '3 cobros registrados correctamente.');
 });
 
 it('dispatches collection-created when saving from the embedded form', function () {

@@ -12,6 +12,7 @@
     <link rel="manifest" href="{{ asset('site.webmanifest') }}" />
     <title>{{ $title ?? config('app.name') }}</title>
     <x-pwa-meta />
+    @fonts
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @livewireStyles
 </head>

@@ -1,6 +1,7 @@
 <?php
 
 use App\Actions\Collection\RegisterCollection;
+use App\Actions\Collection\RegisterCollectionBatch;
 use App\Actions\Collection\RegisterCollectionBlock;
 use App\Enums\CollectionKind;
 use App\Enums\InvoiceStatus;
@@ -52,7 +53,27 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public string $voucherCode = '';
 
+    /**
+     * Método de pago compartido del lote: se copia en cada cliente.
+     */
+    public string $sharedPaymentMethod = '';
+
+    /**
+     * Voucher compartido del lote: se copia en el pago de cada cliente.
+     */
+    public string $sharedVoucherCode = '';
+
     public ?TemporaryUploadedFile $proof = null;
+
+    /**
+     * Datos de pago por cliente cuando la selección abarca varios clientes.
+     *
+     * @var array<string, array{payment_method: string, voucher_code: string, local_amount: string, proof: TemporaryUploadedFile|null}>
+     */
+    public array $payments = [];
+
+    /** @var array<string, string> */
+    public array $expectedTotals = [];
 
     public bool $confirmed = false;
 
@@ -102,7 +123,11 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $this->localAmount = '';
         $this->notes = '';
         $this->voucherCode = '';
+        $this->sharedPaymentMethod = '';
+        $this->sharedVoucherCode = '';
         $this->proof = null;
+        $this->payments = [];
+        $this->expectedTotals = [(string) $invoice->customer_id => $this->selectedTotal];
         $this->confirmed = false;
         $this->duplicateConfirmed = false;
         $this->showConfirmation = false;
@@ -116,10 +141,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     public function toggleInvoiceSelection(string $invoiceId): void
     {
         if (in_array($invoiceId, $this->selectedInvoiceIds, true)) {
-            $this->selectedInvoiceIds = array_values(array_filter(
-                $this->selectedInvoiceIds,
-                fn (string $selectedId): bool => $selectedId !== $invoiceId,
-            ));
+            $this->selectedInvoiceIds = array_values(array_filter($this->selectedInvoiceIds, fn(string $selectedId): bool => $selectedId !== $invoiceId));
             $this->syncInvoiceSelection();
 
             return;
@@ -137,22 +159,12 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         Gate::authorize('create', [CollectionEvent::class, $invoice]);
 
         if ($this->selectedInvoiceIds !== []) {
-            $firstSelected = Invoice::query()
-                ->withoutGlobalScope('tenant')
-                ->find($this->selectedInvoiceIds[0]);
+            $firstSelected = Invoice::query()->withoutGlobalScope('tenant')->find($this->selectedInvoiceIds[0]);
 
-            if ($firstSelected instanceof Invoice) {
-                if ($invoice->customer_id !== $firstSelected->customer_id) {
-                    $this->addError('invoices', 'Solo puedes seleccionar facturas del mismo cliente para un bloque.');
+            if ($firstSelected instanceof Invoice && $invoice->currency !== $firstSelected->currency) {
+                $this->addError('invoices', 'Solo puedes seleccionar facturas en la misma moneda para un cobro.');
 
-                    return;
-                }
-
-                if ($invoice->currency !== $firstSelected->currency) {
-                    $this->addError('invoices', 'Solo puedes seleccionar facturas en la misma moneda para un bloque.');
-
-                    return;
-                }
+                return;
             }
         }
 
@@ -185,7 +197,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public function changeInvoice(): void
     {
-        $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'proof', 'confirmed', 'duplicateConfirmed', 'showConfirmation']);
+        $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'sharedPaymentMethod', 'sharedVoucherCode', 'proof', 'payments', 'expectedTotals', 'confirmed', 'duplicateConfirmed', 'showConfirmation']);
         $this->resetValidation();
         Gate::authorize('viewAny', Invoice::class);
     }
@@ -196,7 +208,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $this->duplicateConfirmed = false;
 
         if ($this->selectedInvoiceIds === []) {
-            $this->reset(['invoiceId', 'selectedTotal', 'amount', 'currency', 'kind', 'localAmount']);
+            $this->reset(['invoiceId', 'selectedTotal', 'amount', 'currency', 'kind', 'localAmount', 'payments', 'expectedTotals', 'sharedPaymentMethod', 'sharedVoucherCode']);
             $this->confirmed = false;
             $this->showConfirmation = false;
 
@@ -206,19 +218,112 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $invoices = $this->selectedInvoices();
 
         if ($invoices->isEmpty()) {
-            $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'kind', 'localAmount', 'showConfirmation']);
+            $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'kind', 'localAmount', 'payments', 'expectedTotals', 'sharedPaymentMethod', 'sharedVoucherCode', 'showConfirmation']);
 
             return;
         }
+
+        $previousInvoiceId = $this->invoiceId;
+        $previousCustomerIds = array_map('strval', array_keys($this->payments));
 
         $principal = $invoices->first();
 
         $this->invoiceId = $principal->id;
         $this->currency = $principal->currency;
-        $this->selectedTotal = $invoices->reduce(
-            fn (string $carry, Invoice $invoice): string => bcadd($carry, (string) $invoice->balance, 6),
-            '0.000000',
-        );
+        $this->selectedTotal = $invoices->reduce(fn(string $carry, Invoice $invoice): string => bcadd($carry, (string) $invoice->balance, 6), '0.000000');
+
+        $defaultPayment = [
+            'payment_method' => PaymentMethod::Cash->value,
+            'voucher_code' => '',
+            'local_amount' => '',
+            'proof' => null,
+        ];
+
+        /** @var \Illuminate\Support\Collection<string, \Illuminate\Support\Collection<int, Invoice>> $groups */
+        $groups = $invoices->groupBy(fn (Invoice $invoice): string => (string) $invoice->customer_id);
+
+        $expectedTotals = [];
+        $payments = [];
+
+        foreach ($groups as $customerId => $group) {
+            $customerId = (string) $customerId;
+
+            $expectedTotals[$customerId] = $group->reduce(
+                fn (string $carry, Invoice $invoice): string => bcadd($carry, (string) $invoice->balance, 6),
+                '0.000000',
+            );
+
+            $payments[$customerId] = isset($this->payments[$customerId])
+                ? array_merge($defaultPayment, is_array($this->payments[$customerId]) ? $this->payments[$customerId] : [])
+                : $defaultPayment;
+        }
+
+        if ($groups->count() > 1 && count($previousCustomerIds) <= 1) {
+            $seedCustomerId = count($previousCustomerIds) === 1
+                ? $previousCustomerIds[0]
+                : $invoices->firstWhere('id', $previousInvoiceId)?->customer_id;
+
+            $singlePayment = [
+                'payment_method' => $this->paymentMethod !== '' ? $this->paymentMethod : PaymentMethod::Cash->value,
+                'voucher_code' => $this->voucherCode,
+                'local_amount' => $this->localAmount,
+                'proof' => $this->proof,
+            ];
+
+            $singlePaymentHasData = $singlePayment['payment_method'] !== PaymentMethod::Cash->value
+                || $singlePayment['voucher_code'] !== ''
+                || $singlePayment['local_amount'] !== ''
+                || $singlePayment['proof'] !== null;
+
+            if ($singlePaymentHasData && is_string($seedCustomerId) && isset($payments[$seedCustomerId])) {
+                $payments[$seedCustomerId] = $singlePayment;
+            }
+
+            $this->sharedPaymentMethod = (string) $singlePayment['payment_method'];
+            $this->sharedVoucherCode = (string) $singlePayment['voucher_code'];
+
+            foreach (array_keys($payments) as $paymentCustomerId) {
+                $payments[(string) $paymentCustomerId]['payment_method'] = $this->sharedPaymentMethod;
+
+                if ($this->sharedVoucherCode !== '') {
+                    $payments[(string) $paymentCustomerId]['voucher_code'] = $this->sharedVoucherCode;
+                }
+            }
+        } elseif ($groups->count() <= 1) {
+            $remainingCustomerId = (string) $invoices->first()->customer_id;
+            $remainingPayment = $this->payments[$remainingCustomerId] ?? null;
+
+            if (count($previousCustomerIds) > 1 && is_array($remainingPayment)) {
+                $this->paymentMethod = (string) ($remainingPayment['payment_method'] ?? PaymentMethod::Cash->value);
+                $this->voucherCode = (string) ($remainingPayment['voucher_code'] ?? '');
+                $this->localAmount = (string) ($remainingPayment['local_amount'] ?? '');
+                $this->proof = ($remainingPayment['proof'] ?? null) instanceof TemporaryUploadedFile
+                    ? $remainingPayment['proof']
+                    : null;
+            }
+
+            $this->sharedPaymentMethod = '';
+            $this->sharedVoucherCode = '';
+        }
+
+        $this->payments = $payments;
+        $this->expectedTotals = $expectedTotals;
+
+        foreach (array_keys($this->payments) as $paymentCustomerId) {
+            $paymentCustomerId = (string) $paymentCustomerId;
+
+            if (in_array($paymentCustomerId, $previousCustomerIds, true)) {
+                continue;
+            }
+
+            if ($this->sharedPaymentMethod !== '') {
+                $this->payments[$paymentCustomerId]['payment_method'] = $this->sharedPaymentMethod;
+            }
+
+            if ($this->sharedVoucherCode !== '') {
+                $this->payments[$paymentCustomerId]['voucher_code'] = $this->sharedVoucherCode;
+            }
+        }
 
         if (count($this->selectedInvoiceIds) === 1) {
             $this->amount = (string) $principal->balance;
@@ -229,6 +334,26 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         if ($this->collectedOn === '') {
             $this->collectedOn = now()->toDateString();
+        }
+    }
+
+    /**
+     * Copia el método de pago compartido al pago de cada cliente.
+     */
+    public function updatedSharedPaymentMethod(string $value): void
+    {
+        foreach (array_keys($this->payments) as $customerId) {
+            $this->payments[(string) $customerId]['payment_method'] = $value;
+        }
+    }
+
+    /**
+     * Copia el voucher compartido al pago de cada cliente mientras se escribe.
+     */
+    public function updatedSharedVoucherCode(string $value): void
+    {
+        foreach (array_keys($this->payments) as $customerId) {
+            $this->payments[(string) $customerId]['voucher_code'] = $value;
         }
     }
 
@@ -252,9 +377,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 $leftDue = $left->due_date?->timestamp ?? PHP_INT_MAX;
                 $rightDue = $right->due_date?->timestamp ?? PHP_INT_MAX;
 
-                return $leftDue <=> $rightDue
-                    ?: strcmp($left->number, $right->number)
-                    ?: strcmp($left->id, $right->id);
+                return $leftDue <=> $rightDue ?: strcmp($left->number, $right->number) ?: strcmp($left->id, $right->id);
             })
             ->values();
     }
@@ -272,10 +395,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             return [];
         }
 
-        $invoiceIds = $invoices
-            ->map(fn (Invoice $invoice): string => $invoice->id)
-            ->values()
-            ->all();
+        $invoiceIds = $invoices->map(fn(Invoice $invoice): string => $invoice->id)->values()->all();
 
         $pendingQuery = app(PendingCollectionQuery::class);
         $pendingAmounts = $pendingQuery->amountsByInvoice($invoiceIds, $tenantId);
@@ -353,29 +473,51 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public function save(): void
     {
-        $paymentMethod = PaymentMethod::from($this->paymentMethod);
+        $user = auth()->user();
+
+        abort_if($user === null, 403);
+
+        $selectedInvoices = $this->selectedInvoices();
+
+        /** @var \Illuminate\Support\Collection<string, \Illuminate\Support\Collection<int, Invoice>> $groups */
+        $groups = $selectedInvoices->groupBy(fn (Invoice $invoice): string => (string) $invoice->customer_id);
+        $isMultipleCustomers = $groups->count() > 1;
         $isBlock = count($this->selectedInvoiceIds) > 1;
 
-        $currentUser = auth()->user();
-        $hasDuplicateWarning = $this->duplicateWarnings(
-            $this->selectedInvoices(),
-            (string) $currentUser->currentTenantId(),
-        ) !== [];
+        $hasDuplicateWarning = $this->duplicateWarnings($selectedInvoices, (string) $user->currentTenantId()) !== [];
 
         $rules = [
             'selectedInvoiceIds' => ['required', 'array', 'min:1'],
             'selectedInvoiceIds.*' => ['string', 'uuid'],
-            'voucherCode' => ['nullable', 'string', 'max:64', Rule::requiredIf($paymentMethod !== PaymentMethod::Cash && $paymentMethod !== PaymentMethod::Qr)],
-            'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
             'confirmed' => ['accepted'],
         ];
 
         $messages = [
             'selectedInvoiceIds.required' => 'Selecciona una factura para registrar el cobro.',
             'selectedInvoiceIds.min' => 'Selecciona una factura para registrar el cobro.',
-            'voucherCode.required' => 'El código de voucher es obligatorio para este método de pago.',
             'confirmed.accepted' => 'Debes confirmar la información antes de registrar el cobro.',
         ];
+
+        if ($isMultipleCustomers) {
+            $rules['payments'] = ['required', 'array'];
+            $rules['payments.*.payment_method'] = ['required', Rule::enum(PaymentMethod::class)];
+            $rules['payments.*.voucher_code'] = ['nullable', 'string', 'max:64'];
+            $rules['payments.*.local_amount'] = ['nullable', 'numeric'];
+            $rules['payments.*.proof'] = ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'];
+            $rules['expectedTotals.*'] = ['nullable', 'numeric', 'gt:0'];
+
+            $messages['payments.*.payment_method.required'] = 'Selecciona el método de pago de cada cliente.';
+            $messages['payments.*.voucher_code.max'] = 'El código de voucher no puede superar 64 caracteres.';
+            $messages['payments.*.local_amount.numeric'] = 'El monto en moneda local debe ser numérico.';
+        } else {
+            $paymentMethod = PaymentMethod::tryFrom($this->paymentMethod);
+
+            $rules['paymentMethod'] = ['required', Rule::enum(PaymentMethod::class)];
+            $rules['voucherCode'] = ['nullable', 'string', 'max:64', Rule::requiredIf($paymentMethod !== null && $paymentMethod !== PaymentMethod::Cash && $paymentMethod !== PaymentMethod::Qr)];
+            $rules['proof'] = ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'];
+
+            $messages['voucherCode.required'] = 'El código de voucher es obligatorio para este método de pago.';
+        }
 
         if ($hasDuplicateWarning) {
             $rules['duplicateConfirmed'] = ['accepted'];
@@ -384,13 +526,73 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         $this->validate($rules, $messages);
 
-        $user = auth()->user();
-        $selectedInvoices = $this->selectedInvoices();
+        if ($isMultipleCustomers) {
+            $this->assertBatchPayments($groups->keys()->map(fn ($customerId): string => (string) $customerId)->all());
+
+            if ($this->getErrorBag()->isNotEmpty()) {
+                return;
+            }
+        }
+
         $invoice = $selectedInvoices->first();
 
         abort_if($invoice === null, 404);
 
         Gate::authorize('create', [CollectionEvent::class, $invoice]);
+
+        if ($isMultipleCustomers) {
+            $paymentsByCustomer = [];
+
+            foreach ($groups as $customerId => $group) {
+                $customerId = (string) $customerId;
+                $payment = is_array($this->payments[$customerId] ?? null) ? $this->payments[$customerId] : [];
+                $capturedTotal = $this->expectedTotals[$customerId] ?? null;
+                $groupTotal = $group->reduce(
+                    fn (string $carry, Invoice $groupInvoice): string => bcadd($carry, (string) $groupInvoice->balance, 6),
+                    '0.000000',
+                );
+
+                $method = PaymentMethod::tryFrom((string) ($payment['payment_method'] ?? PaymentMethod::Cash->value));
+                $voucherCode = trim((string) ($payment['voucher_code'] ?? ''));
+                $voucherApplies = $method !== null && $method !== PaymentMethod::Cash && $method !== PaymentMethod::Qr;
+
+                $paymentsByCustomer[$customerId] = [
+                    'payment_method' => $method?->value ?? PaymentMethod::Cash->value,
+                    'voucher_code' => $voucherApplies && $voucherCode !== '' ? $voucherCode : null,
+                    'local_amount' => isset($payment['local_amount']) && $payment['local_amount'] !== ''
+                        ? $payment['local_amount']
+                        : null,
+                    'proof' => $payment['proof'] ?? null,
+                    'amount' => $capturedTotal !== null && $capturedTotal !== '' ? $capturedTotal : $groupTotal,
+                    'expected_total' => $capturedTotal !== null && $capturedTotal !== '' ? $capturedTotal : $groupTotal,
+                ];
+            }
+
+            $events = app(RegisterCollectionBatch::class)->handle($user, $this->selectedInvoiceIds, $paymentsByCustomer, [
+                'currency' => $this->currency,
+                'delivered_by_user_id' => $this->deliveredById,
+                'collected_on' => $this->collectedOn,
+                'notes' => $this->notes === '' ? null : $this->notes,
+            ]);
+
+            $collectionCount = count($events);
+
+            if ($this->embedded) {
+                $this->dispatch('collection-created', collectionId: $events[0]->id, collectionCount: $collectionCount);
+
+                return;
+            }
+
+            session()->flash('status', $collectionCount === 1
+                ? 'Cobro registrado correctamente.'
+                : "{$collectionCount} cobros registrados correctamente.");
+            $this->redirectRoute('collections.index');
+
+            return;
+        }
+
+        $singleMethodRequiresVoucher = $this->paymentMethod !== PaymentMethod::Cash->value
+            && $this->paymentMethod !== PaymentMethod::Qr->value;
 
         $basePayload = [
             'currency' => $this->currency,
@@ -399,30 +601,52 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             'delivered_by_user_id' => $this->deliveredById,
             'collected_on' => $this->collectedOn,
             'notes' => $this->notes === '' ? null : $this->notes,
-            'voucher_code' => $this->voucherCode === '' ? null : $this->voucherCode,
+            'voucher_code' => $singleMethodRequiresVoucher && $this->voucherCode !== '' ? $this->voucherCode : null,
             'proof' => $this->proof,
         ];
 
-        $collection = $isBlock
-            ? app(RegisterCollectionBlock::class)->handle($user, $this->selectedInvoiceIds, [
-                ...$basePayload,
-                'expected_total' => $this->selectedTotal === '' ? null : $this->selectedTotal,
-                'kind' => CollectionKind::Full->value,
-            ])
-            : app(RegisterCollection::class)->handle($user, $invoice, [
-                ...$basePayload,
-                'amount' => $this->amount,
-                'kind' => $this->kind,
-            ]);
+        $collection = $isBlock ? app(RegisterCollectionBlock::class)->handle($user, $this->selectedInvoiceIds, [...$basePayload, 'expected_total' => $this->selectedTotal === '' ? null : $this->selectedTotal, 'kind' => CollectionKind::Full->value]) : app(RegisterCollection::class)->handle($user, $invoice, [...$basePayload, 'amount' => $this->amount, 'kind' => $this->kind]);
 
         if ($this->embedded) {
-            $this->dispatch('collection-created', collectionId: $collection->id);
+            $this->dispatch('collection-created', collectionId: $collection->id, collectionCount: 1);
 
             return;
         }
 
         session()->flash('status', 'Cobro registrado correctamente.');
         $this->redirectRoute('collections.index');
+    }
+
+    /**
+     * Valida a mano lo que depende de cada método de pago por cliente: el
+     * voucher es obligatorio para los métodos que lo exigen.
+     *
+     * @param  list<string>  $customerIds
+     */
+    private function assertBatchPayments(array $customerIds): void
+    {
+        foreach ($customerIds as $customerId) {
+            $payment = $this->payments[$customerId] ?? null;
+
+            if (! is_array($payment)) {
+                $this->addError('payments', 'Falta el pago de uno de los clientes seleccionados.');
+
+                continue;
+            }
+
+            $method = PaymentMethod::tryFrom((string) ($payment['payment_method'] ?? ''));
+            $voucherCode = trim((string) ($payment['voucher_code'] ?? ''));
+
+            if ($method !== null && $method !== PaymentMethod::Cash && $method !== PaymentMethod::Qr && $voucherCode === '') {
+                $this->addError("payments.{$customerId}.voucher_code", 'El código de voucher es obligatorio para este método de pago.');
+            }
+        }
+
+        foreach (array_keys($this->payments) as $paymentCustomerId) {
+            if (! in_array((string) $paymentCustomerId, $customerIds, true)) {
+                $this->addError('payments', 'Hay pagos para clientes que no están en la selección.');
+            }
+        }
     }
 
     public function render()
@@ -433,8 +657,9 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         abort_if($membership === null, 403);
 
         $selectedInvoices = $this->selectedInvoices();
-        $invoice = $selectedInvoices->first()
-            ?? ($this->invoiceId !== ''
+        $invoice =
+            $selectedInvoices->first() ??
+            ($this->invoiceId !== ''
                 ? Invoice::query()
                     ->with(['customer', 'salesRep'])
                     ->find($this->invoiceId)
@@ -442,25 +667,47 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         $canCreate = $membership->role->sells();
         $isBlock = $selectedInvoices->count() > 1;
+
+        $selectionGroups = $selectedInvoices
+            ->groupBy(fn (Invoice $selectedInvoice): string => (string) $selectedInvoice->customer_id)
+            ->map(function (\Illuminate\Support\Collection $groupInvoices, string $customerId): array {
+                $payment = $this->payments[$customerId] ?? [];
+                $method = PaymentMethod::tryFrom((string) ($payment['payment_method'] ?? ''));
+
+                return [
+                    'customer_id' => $customerId,
+                    'customer' => $groupInvoices->first()?->customer,
+                    'invoices' => $groupInvoices,
+                    'currency' => $groupInvoices->first()?->currency,
+                    'requires_voucher' => $method !== null && $method !== PaymentMethod::Cash && $method !== PaymentMethod::Qr,
+                    'total' => $groupInvoices->reduce(
+                        fn (string $carry, Invoice $groupInvoice): string => bcadd($carry, (string) $groupInvoice->balance, 6),
+                        '0.000000',
+                    ),
+                ];
+            })
+            ->values();
+
+        $isMultipleCustomers = $selectionGroups->count() > 1;
+        $customerCount = $selectionGroups->count();
+
+        $singleMethod = PaymentMethod::tryFrom($this->paymentMethod);
+        $requiresVoucher = $singleMethod !== null && $singleMethod !== PaymentMethod::Cash && $singleMethod !== PaymentMethod::Qr;
+        $hasVoucherMethod = $isMultipleCustomers && $selectionGroups->contains('requires_voucher', true);
+
         $tenantLocalCurrency = Tenant::query()->whereKey($membership->tenant_id)->value('local_currency');
 
-        $invoices =
-            $canCreate
-                ? app(SellerPortfolioQuery::class)
-                    ->filtered($user, ['search' => $this->invoiceSearch, 'sort' => 'due_asc'])
-                    ->limit(20)
-                    ->get()
-                : collect();
+        $invoices = $canCreate
+            ? app(SellerPortfolioQuery::class)
+                ->filtered($user, ['search' => $this->invoiceSearch, 'sort' => 'due_asc'])
+                ->limit(20)
+                ->get()
+            : collect();
 
         $tenantId = (string) $membership->tenant_id;
         $pendingCollectionQuery = app(PendingCollectionQuery::class);
 
-        $visiblePendingAmounts = $invoices->isEmpty()
-            ? []
-            : $pendingCollectionQuery->amountsByInvoice(
-                $invoices->map(fn (Invoice $option): string => $option->id)->values()->all(),
-                $tenantId,
-            );
+        $visiblePendingAmounts = $invoices->isEmpty() ? [] : $pendingCollectionQuery->amountsByInvoice($invoices->map(fn(Invoice $option): string => $option->id)->values()->all(), $tenantId);
 
         $duplicateWarnings = $this->duplicateWarnings($selectedInvoices, $tenantId);
 
@@ -468,7 +715,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $remainingBalance = null;
         $amountExceedsAvailable = false;
 
-        if (! $isBlock && $invoice !== null) {
+        if (!$isBlock && $invoice !== null) {
             $singlePendingTotal = '0.000000';
 
             foreach ($duplicateWarnings as $warning) {
@@ -484,9 +731,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 $availableBalance = '0.000000';
             }
 
-            $enteredAmount = is_numeric($this->amount)
-                ? bcadd(number_format((float) $this->amount, 6, '.', ''), '0', 6)
-                : '0.000000';
+            $enteredAmount = is_numeric($this->amount) ? bcadd(number_format((float) $this->amount, 6, '.', ''), '0', 6) : '0.000000';
 
             $remainingBalance = bcsub($availableBalance, $enteredAmount, 6);
             $amountExceedsAvailable = bccomp($enteredAmount, $availableBalance, 6) > 0;
@@ -501,20 +746,28 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             'remainingBalance' => $remainingBalance,
             'amountExceedsAvailable' => $amountExceedsAvailable,
             'isBlock' => $isBlock,
+            'isMultipleCustomers' => $isMultipleCustomers,
+            'customerCount' => $customerCount,
+            'selectionGroups' => $selectionGroups,
+            'requiresVoucher' => $requiresVoucher,
+            'hasVoucherMethod' => $hasVoucherMethod,
             'blockTotal' => (float) $this->selectedTotal,
             'tenantLocalCurrency' => is_string($tenantLocalCurrency) ? $tenantLocalCurrency : null,
             'invoices' => $invoices,
             'canCreate' => $canCreate,
             'today' => now()->toDateString(),
-            'deliverers' => $user instanceof User
-                ? DeliveredBy::candidatesFor($user)
-                    ->map(fn (TenantUser $membership): array => [
-                        'value' => $membership->user_id,
-                        'label' => $membership->user?->name ?? 'Usuario',
-                    ])
-                    ->values()
-                    ->all()
-                : [],
+            'deliverers' =>
+                $user instanceof User
+                    ? DeliveredBy::candidatesFor($user)
+                        ->map(
+                            fn(TenantUser $membership): array => [
+                                'value' => $membership->user_id,
+                                'label' => $membership->user?->name ?? 'Usuario',
+                            ],
+                        )
+                        ->values()
+                        ->all()
+                    : [],
         ]);
     }
 };
@@ -527,12 +780,12 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     $selectionCount = $selectedInvoices->count();
     $selectionCurrency = $selectionBase?->currency ?? $invoice?->currency;
     $onConfirmStep = $invoice !== null && $showConfirmation;
-    $hasDuplicateWarning = ! empty($duplicateWarnings);
+    $hasDuplicateWarning = !empty($duplicateWarnings);
 @endphp
 
 <div class="space-y-4 sm:space-y-6">
     {{-- ───────────── Encabezado ───────────── --}}
-    @if (! $embedded)
+    @if (!$embedded)
         <header class="space-y-3">
             <x-breadcrumb :items="[
                 ['label' => 'Inicio', 'url' => route('dashboard')],
@@ -540,15 +793,14 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 ['label' => 'Registrar cobro'],
             ]" />
 
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
                 <div class="min-w-0">
                     <h1 class="page-title">Registrar cobro</h1>
-                    <p class="page-subtitle">Informa un cobro para una o varias facturas abiertas de tu cartera.</p>
                 </div>
-
                 <a href="{{ route('collections.index') }}" wire:navigate
                     class="btn btn-outline w-full justify-center sm:w-auto">
-                    <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
+                        aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
                     </svg>
                     Volver a cobranzas
@@ -560,11 +812,13 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     {{-- ───────────── Indicador de pasos ───────────── --}}
     <ol class="flex items-center gap-3 text-xs font-medium sm:text-sm" aria-label="Progreso">
         <li class="flex items-center gap-2 {{ $onConfirmStep ? 'text-muted' : 'text-ink' }}"
-            @if (! $onConfirmStep) aria-current="step" @endif>
-            <span class="flex size-6 items-center justify-center rounded-full text-xs font-semibold
+            @if (!$onConfirmStep) aria-current="step" @endif>
+            <span
+                class="flex size-6 items-center justify-center rounded-full text-xs font-semibold
                 {{ $onConfirmStep ? 'bg-brand-100 text-brand-700' : 'bg-brand-600 text-white' }}">
                 @if ($onConfirmStep)
-                    <svg class="size-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24" aria-hidden="true">
+                    <svg class="size-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"
+                        aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
                     </svg>
                 @else
@@ -578,7 +832,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         <li class="flex items-center gap-2 {{ $onConfirmStep ? 'text-ink' : 'text-muted' }}"
             @if ($onConfirmStep) aria-current="step" @endif>
-            <span class="flex size-6 items-center justify-center rounded-full text-xs font-semibold
+            <span
+                class="flex size-6 items-center justify-center rounded-full text-xs font-semibold
                 {{ $onConfirmStep ? 'bg-brand-600 text-white' : 'border border-line bg-surface text-muted' }}">
                 2
             </span>
@@ -587,80 +842,98 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     </ol>
 
     {{-- ═════════════ PASO 1 · Selección de facturas ═════════════ --}}
-    @if (! $showConfirmation)
+    @if (!$showConfirmation)
         <section class="card">
             <div class="space-y-4 border-b border-line p-4 sm:p-6">
                 <div>
-                    <h2 class="text-base font-semibold text-ink">Selecciona una o varias facturas</h2>
-                    <p class="mt-1 text-sm text-muted">
-                        Puedes agrupar facturas del mismo cliente y la misma moneda en un solo cobro.
-                    </p>
+                    <h2 class="text-sm font-semibold text-ink">Selecciona una o varias facturas</h2>
                 </div>
 
                 <div>
                     <label for="invoice-search" class="sr-only">Buscar factura o cliente</label>
                     <div class="relative">
                         <svg class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted"
-                            fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+                            fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
+                            aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
                         </svg>
                         <input id="invoice-search" type="search" wire:model.live.debounce.400ms="invoiceSearch"
-                            placeholder="Buscar por número, documento o cliente" class="input pl-9 pr-9">
+                            placeholder="Factura o cliente..." class="input pl-9 pr-4">
                         <svg wire:loading wire:target="invoiceSearch"
                             class="absolute right-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted"
                             fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
+                                stroke-width="4" />
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v4a4 4 0 0 0-4 4H4z" />
                         </svg>
                     </div>
                 </div>
             </div>
 
-            @if (! $canCreate)
-                <div class="p-4 sm:p-6">
-                    <div class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-                        <svg class="mt-0.5 size-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
-                        </svg>
-                        <p>Tu rol no permite registrar cobros.</p>
+            @php
+                $hasSelection = $selectedInvoices->isNotEmpty();
+
+                $alertIcon = <<<'HTML'
+                    <svg class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+                    </svg>
+                HTML;
+            @endphp
+
+            @if (!$canCreate)
+                {{-- ─────────── Sin permiso ─────────── --}}
+                <div class="px-4 pb-4 sm:px-6 sm:pb-6">
+                    <div class="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-800"
+                        role="alert">
+                        {!! $alertIcon !!}
+                        <p class="min-w-0">Tu rol no permite registrar cobros.</p>
                     </div>
                 </div>
             @else
-                <div class="space-y-4 p-4 sm:p-6">
+                <div class="space-y-3 p-4 sm:space-y-4 sm:p-6">
                     @error('invoices')
                         <p class="field-error">{{ $message }}</p>
                     @enderror
 
-                    {{-- Resumen del bloque seleccionado --}}
-                    @if ($selectedInvoices->isNotEmpty())
-                        <div class="rounded-xl border border-brand-200 bg-brand-50/60 p-3 sm:p-4">
-                            <div class="flex items-start justify-between gap-3">
-                                <div class="min-w-0">
-                                    <p class="truncate text-sm font-semibold text-ink">
+                    {{-- ─────────── Selección actual ─────────── --}}
+                    @if ($hasSelection)
+                        <div class="rounded-xl bg-brand-50/70 px-3 py-2.5 ring-1 ring-brand-200 sm:px-4"
+                            aria-live="polite">
+                            <div class="flex items-center justify-between gap-3">
+                                <p class="min-w-0 truncate text-sm font-semibold text-ink">
+                                    @if ($isMultipleCustomers)
+                                        {{ $customerCount }} clientes
+                                    @else
                                         {{ $selectionBase?->customer?->name }}
-                                    </p>
-                                    <p class="mt-0.5 text-xs text-muted">
-                                        {{ $selectionCount }} {{ $selectionCount === 1 ? 'factura' : 'facturas' }} ·
-                                        {{ $selectionCurrency }}
-                                    </p>
-                                </div>
+                                    @endif
+                                </p>
+                                <p class="shrink-0 text-xs tabular-nums text-muted">
+                                    @if ($isMultipleCustomers)
+                                        {{ $customerCount }} clientes · {{ $selectionCount }} facturas · {{ $selectionCurrency }} {{ $money($blockTotal) }}
+                                    @else
+                                        {{ $selectionCount }} · {{ $selectionCurrency }} {{ $money($blockTotal) }}
+                                    @endif
+                                </p>
                                 <button type="button" wire:click="changeInvoice"
-                                    class="shrink-0 rounded-md text-xs font-medium text-brand-700 transition hover:text-brand-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+                                    class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium text-brand-700 transition hover:bg-brand-100 hover:text-brand-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
                                     Limpiar
                                 </button>
                             </div>
 
-                            <div class="mt-3 flex flex-wrap gap-1.5">
+                            <div class="mt-2 flex flex-wrap gap-1">
                                 @foreach ($selectedInvoices as $selectedInvoice)
                                     <span wire:key="selected-chip-{{ $selectedInvoice->id }}"
-                                        class="inline-flex items-center gap-1 rounded-full border border-brand-200 bg-white py-0.5 pl-2.5 pr-1 text-xs font-medium text-ink">
+                                        class="inline-flex items-center gap-1 rounded-md bg-white py-0.5 pl-2 pr-0.5 text-[11px] font-medium text-ink ring-1 ring-brand-200">
                                         {{ $selectedInvoice->number }}
                                         <button type="button"
                                             wire:click="toggleInvoiceSelection('{{ $selectedInvoice->id }}')"
                                             aria-label="Quitar factura {{ $selectedInvoice->number }}"
-                                            class="flex size-5 items-center justify-center rounded-full text-brand-700 transition hover:bg-brand-100 hover:text-brand-900">
-                                            <svg class="size-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+                                            class="flex size-4 items-center justify-center rounded text-brand-700 transition hover:bg-brand-100 hover:text-brand-900">
+                                            <svg class="size-2.5" fill="none" stroke="currentColor"
+                                                stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round"
+                                                    d="M6 18 18 6M6 6l12 12" />
                                             </svg>
                                         </button>
                                     </span>
@@ -669,26 +942,27 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                         </div>
                     @endif
 
-                    {{-- Posible duplicidad en la selección --}}
+                    {{-- ─────────── Posible duplicidad ─────────── --}}
                     @if ($hasDuplicateWarning)
-                        <div class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800" role="alert">
-                            <svg class="mt-0.5 size-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
-                            </svg>
-                            <div class="min-w-0">
+                        <div class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2 text-amber-800"
+                            role="alert">
+                            {!! $alertIcon !!}
+                            <div class="min-w-0 text-xs">
                                 <p class="font-semibold text-amber-900">Posible duplicidad de cobro</p>
-                                <p class="mt-1">
-                                    Una o más facturas seleccionadas ya tienen cobros sin conciliar o figuran pagadas en el ERP. Revisa el detalle antes de continuar.
+                                <p class="mt-0.5">
+                                    La deuda ya tiene un cobro existente!
                                 </p>
-                                <ul class="mt-2 space-y-1">
+                                <ul class="mt-1 space-y-0.5 font-medium text-amber-900">
                                     @foreach ($duplicateWarnings as $warning)
-                                        <li wire:key="duplicate-warning-step1-{{ $warning['invoice_id'] }}" class="font-medium text-amber-900">
+                                        <li wire:key="duplicate-warning-step1-{{ $warning['invoice_id'] }}">
                                             {{ $warning['invoice_number'] }}
                                             @if (bccomp($warning['pending_total'], '0.000001', 6) > 0)
-                                                · {{ $warning['currency'] }} {{ $money($warning['pending_total']) }} pendiente de conciliar
+                                                <span class="font-normal">· {{ $warning['currency'] }}
+                                                    {{ $money($warning['pending_total']) }} pendiente de
+                                                    conciliar</span>
                                             @endif
                                             @if ($warning['erp_reason'])
-                                                · {{ $warning['erp_reason'] }}
+                                                <span class="font-normal">· {{ $warning['erp_reason'] }}</span>
                                             @endif
                                         </li>
                                     @endforeach
@@ -697,102 +971,122 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                         </div>
                     @endif
 
-                    {{-- Lista de facturas: flujo natural en móvil, scroll interno en desktop --}}
-                    <div class="space-y-2 sm:max-h-[52dvh] sm:overflow-y-auto sm:overscroll-contain sm:pr-1"
-                        role="group" aria-label="Facturas disponibles">
+                    {{-- ─────────── Lista de facturas ─────────── --}}
+                    <div class="space-y-1.5 transition-opacity sm:max-h-[56dvh] sm:overflow-y-auto sm:overscroll-contain sm:pr-1"
+                        wire:loading.class="opacity-50" wire:target="invoiceSearch" role="group"
+                        aria-label="Facturas disponibles">
                         @forelse ($invoices as $option)
                             @php
                                 $isSelected = in_array($option->id, $selectedInvoiceIds, true);
-                                $isBlocked = $selectionBase !== null
-                                    && ! $isSelected
-                                    && ($option->customer_id !== $selectionBase->customer_id || $option->currency !== $selectionBase->currency);
+                                $isBlocked =
+                                    !$isSelected &&
+                                    $hasSelection &&
+                                    $option->currency !== $selectionBase->currency;
                                 $isOverdue = (bool) $option->due_date?->isPast();
-                                $hasPendingCollection = (($visiblePendingAmounts[$option->id] ?? 0) > 0.000001);
+                                $hasPendingCollection = ($visiblePendingAmounts[$option->id] ?? 0) > 0.000001;
                             @endphp
 
                             <button type="button" wire:key="invoice-option-{{ $option->id }}"
                                 wire:click="toggleInvoiceSelection('{{ $option->id }}')"
-                                @disabled($isBlocked)
-                                aria-pressed="{{ $isSelected ? 'true' : 'false' }}"
-                                class="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 rounded-xl border p-3.5 text-left transition
-                                    focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1
-                                    disabled:cursor-not-allowed disabled:opacity-50 sm:items-center sm:p-4
-                                    {{ $isSelected
-                                        ? 'border-brand-400 bg-brand-50/70 shadow-sm'
-                                        : 'border-line bg-surface hover:border-brand-300 hover:bg-brand-50/30' }}">
+                                @disabled($isBlocked) aria-pressed="{{ $isSelected ? 'true' : 'false' }}"
+                                class="flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1
+                        disabled:cursor-not-allowed disabled:opacity-50 sm:gap-3 sm:px-3.5
+                        {{ $isSelected
+                            ? 'border-brand-300 bg-brand-50/70'
+                            : 'border-line bg-surface hover:border-brand-300 hover:bg-brand-50/40' }}">
 
-                                <span class="mt-0.5 flex size-5 items-center justify-center rounded-md border transition sm:mt-0
-                                    {{ $isSelected ? 'border-brand-600 bg-brand-600 text-white' : 'border-line bg-white text-transparent' }}">
-                                    <svg class="size-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+                                {{-- Checkbox --}}
+                                <span
+                                    class="mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border transition
+                        {{ $isSelected ? 'border-brand-600 bg-brand-600 text-white' : 'border-line bg-white text-transparent' }}">
+                                    <svg class="size-3" fill="none" stroke="currentColor" stroke-width="3"
+                                        viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round"
+                                            d="m4.5 12.75 6 6 9-13.5" />
                                     </svg>
                                 </span>
 
-                                <span class="min-w-0">
-                                    <span class="flex items-center gap-2">
-                                        <span class="truncate text-sm font-semibold text-ink">{{ $option->customer?->name }}</span>
-                                        @if ($isOverdue)
-                                            <span class="shrink-0 rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-700">
-                                                Vencida
-                                            </span>
-                                        @endif
-                                        @if ($hasPendingCollection)
-                                            <span class="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
-                                                Cobro pendiente
-                                            </span>
-                                        @endif
+                                {{-- Contenido: 2 líneas base, badges solo si aplican --}}
+                                <span class="min-w-0 flex-1">
+                                    <span class="flex items-baseline justify-between gap-3">
+                                        <span
+                                            class="min-w-0 truncate text-sm font-semibold text-ink">{{ $option->customer?->name }}</span>
+                                        <span
+                                            class="shrink-0 text-sm font-semibold tabular-nums text-ink">{{ $money($option->balance) }}</span>
                                     </span>
-                                    <span class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted">
-                                        <span class="font-medium text-ink/80">{{ $option->number }}</span>
-                                        <span aria-hidden="true">·</span>
-                                        <span>{{ $option->customer?->cardcode }}</span>
-                                        <span aria-hidden="true">·</span>
-                                        <span>Vence {{ $option->due_date?->format('d/m/Y') ?? '—' }}</span>
-                                    </span>
-                                    @if ($isBlocked)
-                                        <span class="mt-1 block text-xs text-muted">Otro cliente o moneda</span>
-                                    @endif
-                                </span>
 
-                                <span class="text-right">
-                                    <span class="block text-sm font-semibold tabular-nums text-ink">{{ $money($option->balance) }}</span>
-                                    <span class="mt-0.5 block text-[11px] text-muted">
-                                        {{ $option->currency }}<span class="hidden sm:inline"> · Saldo</span>
+                                    <span class="mt-0.5 flex items-baseline justify-between gap-3">
+                                        <span class="min-w-0 truncate text-[11px] text-muted">
+                                            {{ $option->number }} · {{ $option->customer?->cardcode }} · Vence
+                                            {{ $option->due_date?->format('d/m/Y') ?? '—' }}
+                                        </span>
+                                        <span class="shrink-0 text-[11px] text-muted">{{ $option->currency }}</span>
                                     </span>
+
+                                    @if ($isOverdue || $hasPendingCollection || $isBlocked)
+                                        <span class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                            @if ($isOverdue)
+                                                <span
+                                                    class="rounded-full bg-red-50 px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-red-700">
+                                                    Vencida
+                                                </span>
+                                            @endif
+                                            @if ($hasPendingCollection)
+                                                <span
+                                                    class="rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                                                    Cobro pendiente
+                                                </span>
+                                            @endif
+                                            @if ($isBlocked)
+                                                <span class="text-[11px] text-muted">Otra moneda</span>
+                                            @endif
+                                        </span>
+                                    @endif
                                 </span>
                             </button>
                         @empty
-                            <div class="empty-state flex flex-col items-center gap-2 py-10 text-center">
-                                <svg class="size-8 text-muted" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m5.231 13.481L15 17.25m-4.5-15H5.625c-.621 0-1.125.504-1.125 1.125v16.5c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Zm3.75 11.625a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z" />
+                            <div class="flex flex-col items-center gap-1.5 px-4 py-10 text-center">
+                                <svg class="size-7 text-muted/70" fill="none" stroke="currentColor"
+                                    stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round"
+                                        d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
                                 </svg>
-                                <p class="text-sm font-medium text-ink">No hay facturas abiertas con estos criterios.</p>
+                                <p class="text-sm font-medium text-ink">No hay facturas abiertas con estos criterios.
+                                </p>
                                 <p class="text-xs text-muted">Prueba con otro número, documento o cliente.</p>
                             </div>
                         @endforelse
                     </div>
                 </div>
 
-                {{-- Barra de acción fija en móvil --}}
-                <div class="sticky bottom-0 z-10 flex items-center justify-between gap-3 rounded-b-[inherit] border-t border-line bg-surface/95 px-4 py-3 backdrop-blur sm:px-6 sm:py-4">
+                {{-- ─────────── Barra de acción ─────────── --}}
+                <div
+                    class="sticky bottom-0 z-10 flex items-center justify-between gap-3 rounded-b-[inherit] border-t border-line bg-surface/95 px-4 py-2.5 backdrop-blur sm:px-6 sm:py-3">
                     <div class="min-w-0">
-                        @if ($selectedInvoices->isNotEmpty())
+                        @if ($hasSelection)
                             <p class="text-xs text-muted">
-                                {{ $selectionCount }} {{ $selectionCount === 1 ? 'factura seleccionada' : 'facturas seleccionadas' }}
+                                @if ($isMultipleCustomers)
+                                    {{ $selectionCount }} facturas · {{ $customerCount }} clientes seleccionados
+                                @else
+                                    {{ $selectionCount }} {{ $selectionCount === 1 ? 'factura seleccionada' : 'facturas seleccionadas' }}
+                                @endif
                             </p>
-                            <p class="truncate text-base font-semibold tabular-nums text-ink">
+                            <p class="text-sm font-semibold tabular-nums text-ink">
                                 {{ $selectionCurrency }} {{ $money($blockTotal) }}
                             </p>
                         @else
-                            <p class="text-sm text-muted">Sin facturas seleccionadas</p>
+                            <p class="text-sm text-muted">Selecciona facturas para continuar</p>
                         @endif
                     </div>
 
-                    <button type="button" wire:click="openConfirmation" @disabled($selectedInvoices->isEmpty())
+                    <button type="button" wire:click="openConfirmation" @disabled(!$hasSelection)
                         class="btn btn-dark shrink-0 disabled:cursor-not-allowed disabled:opacity-50">
                         Continuar
-                        <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+                        <svg class="size-4" fill="none" stroke="currentColor" stroke-width="2"
+                            viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
                         </svg>
                     </button>
                 </div>
@@ -806,12 +1100,18 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         <section class="card">
             <div class="flex items-start justify-between gap-3 p-4 sm:p-6">
                 <div class="min-w-0">
-                    <p class="stat-label">{{ $isBlock ? 'Bloque seleccionado' : 'Factura seleccionada' }}</p>
+                    <p class="stat-label">{{ $isMultipleCustomers ? 'Facturas seleccionadas' : ($isBlock ? 'Bloque seleccionado' : 'Factura seleccionada') }}</p>
                     <h2 class="mt-1 truncate text-base font-semibold text-ink sm:text-lg">
-                        {{ $invoice->customer?->name }}
+                        @if ($isMultipleCustomers)
+                            {{ $customerCount }} clientes
+                        @else
+                            {{ $invoice->customer?->name }}
+                        @endif
                     </h2>
                     <p class="mt-0.5 text-sm text-muted">
-                        @if ($isBlock)
+                        @if ($isMultipleCustomers)
+                            {{ $selectedInvoices->count() }} facturas · {{ $selectionCurrency }} {{ $money($blockTotal) }}
+                        @elseif ($isBlock)
                             {{ $invoice->customer?->cardcode }} · {{ $selectedInvoices->count() }} facturas
                         @else
                             {{ $invoice->number }} · {{ $invoice->docentry }} · {{ $invoice->customer?->cardcode }}
@@ -826,7 +1126,50 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             </div>
 
             <div class="border-t border-line p-4 sm:p-6">
-                @if ($isBlock)
+                @if ($isMultipleCustomers)
+                    <div class="space-y-5">
+                        @foreach ($selectionGroups as $group)
+                            <div wire:key="summary-group-{{ $group['customer_id'] }}">
+                                <div class="flex items-baseline justify-between gap-3">
+                                    <p class="min-w-0 truncate font-medium text-ink">
+                                        {{ $group['customer']?->name }}
+                                        <span class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
+                                    </p>
+                                    <p class="shrink-0 font-medium tabular-nums text-ink">
+                                        {{ $group['currency'] }} {{ $money($group['total']) }}
+                                    </p>
+                                </div>
+
+                                <ul class="divide-y divide-line text-sm">
+                                    @foreach ($group['invoices'] as $selectedInvoice)
+                                        <li wire:key="selected-summary-{{ $selectedInvoice->id }}"
+                                            class="flex items-start justify-between gap-3 py-2.5 first:pt-0">
+                                            <div class="min-w-0">
+                                                <p class="font-medium text-ink">
+                                                    {{ $selectedInvoice->number }}
+                                                    <span
+                                                        class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $selectedInvoice->docentry }}</span>
+                                                </p>
+                                                <p class="mt-0.5 text-xs text-muted">Vence
+                                                    {{ $selectedInvoice->due_date?->format('d/m/Y') ?? '—' }}</p>
+                                            </div>
+                                            <p class="shrink-0 font-medium tabular-nums text-ink">
+                                                {{ $selectedInvoice->currency }} {{ $money($selectedInvoice->balance) }}
+                                            </p>
+                                        </li>
+                                    @endforeach
+                                </ul>
+                            </div>
+                        @endforeach
+
+                        <div class="flex items-center justify-between gap-3 rounded-xl bg-canvas px-4 py-3">
+                            <p class="text-sm font-medium text-muted">Total general</p>
+                            <p class="text-base font-semibold tabular-nums text-ink">
+                                {{ $selectionCurrency }} {{ $money($blockTotal) }}
+                            </p>
+                        </div>
+                    </div>
+                @elseif ($isBlock)
                     <ul class="divide-y divide-line text-sm">
                         @foreach ($selectedInvoices as $selectedInvoice)
                             <li wire:key="selected-summary-{{ $selectedInvoice->id }}"
@@ -834,9 +1177,11 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 <div class="min-w-0">
                                     <p class="font-medium text-ink">
                                         {{ $selectedInvoice->number }}
-                                        <span class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $selectedInvoice->docentry }}</span>
+                                        <span
+                                            class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $selectedInvoice->docentry }}</span>
                                     </p>
-                                    <p class="mt-0.5 text-xs text-muted">Vence {{ $selectedInvoice->due_date?->format('d/m/Y') ?? '—' }}</p>
+                                    <p class="mt-0.5 text-xs text-muted">Vence
+                                        {{ $selectedInvoice->due_date?->format('d/m/Y') ?? '—' }}</p>
                                 </div>
                                 <p class="shrink-0 font-medium tabular-nums text-ink">
                                     {{ $selectedInvoice->currency }} {{ $money($selectedInvoice->balance) }}
@@ -859,7 +1204,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                         </div>
                         <div class="min-w-0">
                             <dt class="text-xs text-muted">Vendedor</dt>
-                            <dd class="mt-0.5 truncate font-medium text-ink">{{ $invoice->salesRep?->name ?? '—' }}</dd>
+                            <dd class="mt-0.5 truncate font-medium text-ink">{{ $invoice->salesRep?->name ?? '—' }}
+                            </dd>
                         </div>
                         <div>
                             <dt class="text-xs text-muted">Moneda</dt>
@@ -878,17 +1224,22 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         {{-- Posible duplicidad de cobro --}}
         @if ($hasDuplicateWarning)
-            <div class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:p-5" role="alert">
-                <svg class="mt-0.5 size-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+            <div class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:p-5"
+                role="alert">
+                <svg class="mt-0.5 size-5 shrink-0" fill="none" stroke="currentColor" stroke-width="2"
+                    viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round"
+                        d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
                 </svg>
                 <div class="min-w-0">
                     <p class="font-semibold text-amber-900">Posible duplicidad de cobro</p>
                     <p class="mt-1">
-                        @if ($isBlock)
-                            Una o más de estas facturas ya tienen cobros registrados sin conciliar o figuran pagadas en el ERP. Verifica que no sea el mismo pago antes de registrar uno nuevo.
+                        @if ($isBlock || $isMultipleCustomers)
+                            Una o más de estas facturas ya tienen cobros registrados sin conciliar o figuran pagadas en
+                            el ERP. Verifica que no sea el mismo pago antes de registrar uno nuevo.
                         @else
-                            Esta factura ya tiene cobros registrados sin conciliar o figura pagada en el ERP. Verifica que no sea el mismo pago antes de registrar uno nuevo.
+                            Esta factura ya tiene cobros registrados sin conciliar o figura pagada en el ERP. Verifica
+                            que no sea el mismo pago antes de registrar uno nuevo.
                         @endif
                     </p>
 
@@ -904,8 +1255,11 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 @if ($warning['events'] !== [])
                                     <ul class="mt-1 space-y-0.5">
                                         @foreach (array_slice($warning['events'], 0, 5) as $eventIndex => $event)
-                                            <li wire:key="duplicate-warning-event-{{ $warning['invoice_id'] }}-{{ $eventIndex }}">
-                                                {{ $event['number_code'] }} · {{ $event['collected_on'] }} · {{ $event['status_label'] }} · {{ $event['currency'] }} {{ $money($event['amount']) }}
+                                            <li
+                                                wire:key="duplicate-warning-event-{{ $warning['invoice_id'] }}-{{ $eventIndex }}">
+                                                {{ $event['number_code'] }} · {{ $event['collected_on'] }} ·
+                                                {{ $event['status_label'] }} · {{ $event['currency'] }}
+                                                {{ $money($event['amount']) }}
                                             </li>
                                         @endforeach
                                     </ul>
@@ -916,20 +1270,30 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                                 @if (bccomp($warning['pending_total'], '0.000001', 6) > 0)
                                     <p class="mt-1">
-                                        Cobros sin conciliar: <span class="font-semibold tabular-nums">{{ $warning['currency'] }} {{ $money($warning['pending_total']) }}</span>
+                                        Cobros sin conciliar: <span
+                                            class="font-semibold tabular-nums">{{ $warning['currency'] }}
+                                            {{ $money($warning['pending_total']) }}</span>
                                     </p>
                                 @endif
 
                                 <p>
-                                    Saldo disponible para nuevos cobros: <span class="font-semibold tabular-nums">{{ $warning['currency'] }} {{ $money($warning['available']) }}</span>
+                                    Saldo disponible para nuevos cobros: <span
+                                        class="font-semibold tabular-nums">{{ $warning['currency'] }}
+                                        {{ $money($warning['available']) }}</span>
                                 </p>
                             </li>
                         @endforeach
                     </ul>
 
-                    @if ($isBlock)
+                    @if ($isMultipleCustomers)
                         <p class="mt-3 font-medium text-amber-900">
-                            En un bloque, el cobro no podrá registrarse mientras existan cobros sin conciliar en estas facturas.
+                            Cada cobro por cliente no podrá registrarse mientras existan cobros sin conciliar en sus
+                            facturas.
+                        </p>
+                    @elseif ($isBlock)
+                        <p class="mt-3 font-medium text-amber-900">
+                            En un bloque, el cobro no podrá registrarse mientras existan cobros sin conciliar en estas
+                            facturas.
                         </p>
                     @endif
                 </div>
@@ -940,14 +1304,15 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         <section class="card">
             <form wire:submit="save">
                 <div class="space-y-6 p-4 sm:p-6">
-                    <h2 class="text-base font-semibold text-ink">Datos del cobro</h2>
+                    <h2 class="text-base font-semibold text-ink">{{ $isMultipleCustomers ? 'Datos de los cobros' : 'Datos del cobro' }}</h2>
 
-                    @if (! $isBlock)
+                    @if (!$isBlock || $isMultipleCustomers)
                         @error('invoices')
                             <p class="field-error">{{ $message }}</p>
                         @enderror
                     @endif
 
+                    @if (!$isMultipleCustomers)
                     {{-- Importe --}}
                     <fieldset>
                         <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Importe</legend>
@@ -957,9 +1322,11 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 <div>
                                     <label for="collection-block-total" class="label">Total del bloque</label>
                                     <div class="relative">
-                                        <input id="collection-block-total" type="text" value="{{ $money($blockTotal) }}"
-                                            readonly class="input bg-canvas pr-14 font-semibold tabular-nums">
-                                        <span class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
+                                        <input id="collection-block-total" type="text"
+                                            value="{{ $money($blockTotal) }}" readonly
+                                            class="input bg-canvas pr-14 font-semibold tabular-nums">
+                                        <span
+                                            class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
                                             {{ $currency }}
                                         </span>
                                     </div>
@@ -977,7 +1344,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                         <input id="collection-amount" type="number" step="0.000001" min="0"
                                             inputmode="decimal" wire:model.live.debounce.500ms="amount" required
                                             class="input pr-16 tabular-nums">
-                                        <span class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
+                                        <span
+                                            class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
                                             {{ $currency }}
                                         </span>
                                     </div>
@@ -1001,14 +1369,15 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 </div>
                             @endif
 
-                            @if (! $isBlock || $invoice->currency !== $tenantLocalCurrency)
+                            @if (!$isBlock || $invoice->currency !== $tenantLocalCurrency)
                                 <div>
                                     <label for="collection-local-amount" class="label">
                                         {{ $isBlock ? 'Monto en moneda local del bloque' : 'Monto en moneda local' }}
                                         <span class="font-normal text-muted">(opcional)</span>
                                     </label>
-                                    <input id="collection-local-amount" type="number" step="0.000001" min="0"
-                                        inputmode="decimal" wire:model="localAmount" class="input tabular-nums">
+                                    <input id="collection-local-amount" type="number" step="0.000001"
+                                        min="0" inputmode="decimal" wire:model="localAmount"
+                                        class="input tabular-nums">
                                     @error('local_amount')
                                         <p class="field-error">{{ $message }}</p>
                                     @enderror
@@ -1016,29 +1385,176 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                             @endif
                         </div>
 
-                        @if (! $isBlock && $kind === \App\Enums\CollectionKind::Partial->value && $availableBalance !== null && $remainingBalance !== null)
-                            <div class="mt-4 grid gap-2 rounded-xl bg-canvas px-4 py-3 text-sm sm:grid-cols-2" aria-live="polite">
+                        @if (
+                            !$isBlock &&
+                                $kind === \App\Enums\CollectionKind::Partial->value &&
+                                $availableBalance !== null &&
+                                $remainingBalance !== null)
+                            <div class="mt-4 grid gap-2 rounded-xl bg-canvas px-4 py-3 text-sm sm:grid-cols-2"
+                                aria-live="polite">
                                 <p class="text-muted">
                                     Saldo disponible:
-                                    <span class="font-semibold tabular-nums text-ink">{{ $currency }} {{ $money($availableBalance) }}</span>
+                                    <span class="font-semibold tabular-nums text-ink">{{ $currency }}
+                                        {{ $money($availableBalance) }}</span>
                                 </p>
                                 <p class="{{ $amountExceedsAvailable ? 'text-red-700' : 'text-muted' }}">
                                     Saldo restante después de este cobro:
-                                    <span class="font-semibold tabular-nums {{ $amountExceedsAvailable ? 'text-red-700' : 'text-ink' }}">{{ $currency }} {{ $money($remainingBalance) }}</span>
+                                    <span
+                                        class="font-semibold tabular-nums {{ $amountExceedsAvailable ? 'text-red-700' : 'text-ink' }}">{{ $currency }}
+                                        {{ $money($remainingBalance) }}</span>
                                 </p>
                             </div>
                         @endif
                     </fieldset>
+                    @endif
+
+                    @if ($isMultipleCustomers)
+                        {{-- Pago por cliente --}}
+                        <fieldset>
+                            <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Pago por cliente</legend>
+
+                            @error('payments')
+                                <p class="field-error mb-3">{{ $message }}</p>
+                            @enderror
+
+                            <div class="mb-4 rounded-xl border border-brand-100 bg-brand-50/50 p-4">
+                                <label for="collection-shared-method" class="label">Método de pago</label>
+                                <select id="collection-shared-method" wire:model.live="sharedPaymentMethod" class="select">
+                                    @foreach (\App\Enums\PaymentMethod::cases() as $method)
+                                        <option value="{{ $method->value }}">{{ $method->label() }}</option>
+                                    @endforeach
+                                </select>
+                                <p class="mt-1 text-xs text-muted">
+                                    Se aplica a todos los clientes; puedes cambiarlo en una tarjeta si lo necesitas.
+                                </p>
+                            </div>
+
+                            @if ($hasVoucherMethod)
+                                <div class="mb-4 rounded-xl border border-brand-100 bg-brand-50/50 p-4">
+                                    <label for="collection-shared-voucher" class="label">Id. Transferencia / Voucher</label>
+                                    <input id="collection-shared-voucher" type="text" maxlength="64"
+                                        wire:model.live.debounce.300ms="sharedVoucherCode" placeholder="Ej. 1120101023"
+                                        aria-describedby="collection-shared-voucher-help" class="input">
+                                    <p id="collection-shared-voucher-help" class="mt-1 text-xs text-muted">
+                                        Se copia en todos los clientes; puedes ajustar uno en su tarjeta si hace falta.
+                                    </p>
+                                    @error('voucher_code')
+                                        <p class="field-error">{{ $message }}</p>
+                                    @enderror
+                                </div>
+                            @endif
+
+                            <div class="space-y-4">
+                                @foreach ($selectionGroups as $group)
+                                    @php $customerId = $group['customer_id']; @endphp
+
+                                    <div wire:key="payment-group-{{ $customerId }}"
+                                        class="space-y-4 rounded-xl border border-line bg-canvas/60 p-4">
+                                        <div class="flex items-baseline justify-between gap-3">
+                                            <p class="min-w-0 truncate font-medium text-ink">
+                                                {{ $group['customer']?->name }}
+                                                <span class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
+                                            </p>
+                                            <p class="shrink-0 text-xs text-muted">
+                                                {{ $group['invoices']->count() }} {{ $group['invoices']->count() === 1 ? 'factura' : 'facturas' }} · se creará un cobro
+                                            </p>
+                                        </div>
+
+                                        <div class="grid gap-4 sm:grid-cols-2">
+                                            <div>
+                                                <label for="collection-payment-total-{{ $customerId }}" class="label">Total del cliente</label>
+                                                <div class="relative">
+                                                    <input id="collection-payment-total-{{ $customerId }}" type="text"
+                                                        value="{{ $money($group['total']) }}" readonly
+                                                        class="input bg-canvas pr-14 font-semibold tabular-nums">
+                                                    <span
+                                                        class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
+                                                        {{ $group['currency'] }}
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            <div>
+                                                <label for="collection-payment-method-{{ $customerId }}" class="label">Método de pago</label>
+                                                <select id="collection-payment-method-{{ $customerId }}"
+                                                    wire:model.live="payments.{{ $customerId }}.payment_method" required class="select">
+                                                    @foreach (\App\Enums\PaymentMethod::cases() as $method)
+                                                        <option value="{{ $method->value }}">{{ $method->label() }}</option>
+                                                    @endforeach
+                                                </select>
+                                                @error('payments.' . $customerId . '.payment_method')
+                                                    <p class="field-error">{{ $message }}</p>
+                                                @enderror
+                                            </div>
+
+                                            @if ($group['requires_voucher'])
+                                                <div>
+                                                    <label for="collection-payment-voucher-{{ $customerId }}" class="label">Id. Transferencia / Voucher</label>
+                                                    <input id="collection-payment-voucher-{{ $customerId }}" type="text" maxlength="64"
+                                                        wire:model="payments.{{ $customerId }}.voucher_code" placeholder="Ej. 1120101023"
+                                                        aria-describedby="collection-payment-voucher-help-{{ $customerId }}" class="input">
+                                                    <p id="collection-payment-voucher-help-{{ $customerId }}" class="mt-1 text-xs text-muted">
+                                                        Obligatorio para este método de pago.
+                                                    </p>
+                                                    @error('payments.' . $customerId . '.voucher_code')
+                                                        <p class="field-error">{{ $message }}</p>
+                                                    @enderror
+                                                </div>
+                                            @endif
+
+                                            @if ($group['currency'] !== $tenantLocalCurrency)
+                                                <div>
+                                                    <label for="collection-payment-local-amount-{{ $customerId }}" class="label">
+                                                        Monto en moneda local
+                                                        <span class="font-normal text-muted">(opcional)</span>
+                                                    </label>
+                                                    <input id="collection-payment-local-amount-{{ $customerId }}" type="number" step="0.000001"
+                                                        min="0" inputmode="decimal"
+                                                        wire:model="payments.{{ $customerId }}.local_amount"
+                                                        class="input tabular-nums">
+                                                    @error('payments.' . $customerId . '.local_amount')
+                                                        <p class="field-error">{{ $message }}</p>
+                                                    @enderror
+                                                </div>
+                                            @endif
+                                        </div>
+
+                                        <div>
+                                            <label for="collection-payment-proof-{{ $customerId }}" class="label">
+                                                Comprobante <span class="font-normal text-muted">(opcional)</span>
+                                            </label>
+                                            <div class="rounded-xl border border-dashed border-line bg-canvas p-3">
+                                                <input id="collection-payment-proof-{{ $customerId }}" type="file"
+                                                    wire:model="payments.{{ $customerId }}.proof"
+                                                    accept=".jpg,.jpeg,.png,.webp,.pdf"
+                                                    class="block w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-brand-700 hover:file:bg-brand-100">
+                                                <div class="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
+                                                    <span>JPG, PNG, WEBP o PDF · máx. 5 MB</span>
+                                                    <span wire:loading wire:target="payments.{{ $customerId }}.proof"
+                                                        class="font-medium text-brand-700">Subiendo…</span>
+                                                </div>
+                                            </div>
+                                            @error('payments.' . $customerId . '.proof')
+                                                <p class="field-error">{{ $message }}</p>
+                                            @enderror
+                                        </div>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </fieldset>
+                    @endif
 
                     {{-- Pago --}}
                     <fieldset class="border-t border-line pt-6">
                         <legend class="sr-only">Pago</legend>
-                        <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted" aria-hidden="true">Pago</p>
+                        <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted" aria-hidden="true">
+                            Pago</p>
 
                         <div class="grid gap-4 sm:grid-cols-2">
+                            @if (!$isMultipleCustomers)
                             <div>
                                 <label for="collection-method" class="label">Método de pago</label>
-                                <select id="collection-method" wire:model="paymentMethod" required class="select">
+                                <select id="collection-method" wire:model.live="paymentMethod" required class="select">
                                     @foreach (\App\Enums\PaymentMethod::cases() as $method)
                                         <option value="{{ $method->value }}">{{ $method->label() }}</option>
                                     @endforeach
@@ -1048,25 +1564,29 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 @enderror
                             </div>
 
-                            <div>
-                                <label for="collection-voucher" class="label">Código de voucher</label>
-                                <input id="collection-voucher" type="text" maxlength="64" wire:model="voucherCode"
-                                    placeholder="Ej. 000123456" aria-describedby="collection-voucher-help" class="input">
-                                <p id="collection-voucher-help" class="mt-1 text-xs text-muted">
-                                    Obligatorio para depósito/transferencia, cheque u otros.
-                                </p>
-                                @error('voucherCode')
-                                    <p class="field-error">{{ $message }}</p>
-                                @enderror
-                                @error('voucher_code')
-                                    <p class="field-error">{{ $message }}</p>
-                                @enderror
-                            </div>
+                            @if ($requiresVoucher)
+                                <div>
+                                    <label for="collection-voucher" class="label">Id. Transferencia / Voucher</label>
+                                    <input id="collection-voucher" type="text" maxlength="64"
+                                        wire:model="voucherCode" placeholder="Ej. 1120101023"
+                                        aria-describedby="collection-voucher-help" class="input">
+                                    <p id="collection-voucher-help" class="mt-1 text-xs text-muted">
+                                        Obligatorio para este método de pago.
+                                    </p>
+                                    @error('voucherCode')
+                                        <p class="field-error">{{ $message }}</p>
+                                    @enderror
+                                    @error('voucher_code')
+                                        <p class="field-error">{{ $message }}</p>
+                                    @enderror
+                                </div>
+                            @endif
+                            @endif
 
                             <div>
                                 <label for="collection-date" class="label">Fecha de cobro</label>
-                                <input id="collection-date" type="date" max="{{ $today }}" wire:model="collectedOn"
-                                    required class="input">
+                                <input id="collection-date" type="date" max="{{ $today }}"
+                                    wire:model="collectedOn" required class="input">
                                 @error('collected_on')
                                     <p class="field-error">{{ $message }}</p>
                                 @enderror
@@ -1075,14 +1595,18 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                             <div>
                                 <label for="collection-delivered-by" class="label">Entregado por</label>
                                 <select id="collection-delivered-by" wire:model="deliveredById" class="select"
-                                    @if ($isBlock) aria-describedby="collection-delivered-by-help" @endif>
+                                    @if ($isBlock || $isMultipleCustomers) aria-describedby="collection-delivered-by-help" @endif>
                                     <option value="">Ninguno</option>
                                     @foreach ($deliverers as $deliverer)
                                         <option value="{{ $deliverer['value'] }}">{{ $deliverer['label'] }}</option>
                                     @endforeach
                                 </select>
-                                @if ($isBlock)
-                                    <p id="collection-delivered-by-help" class="mt-1 text-xs text-muted">Aplica a todo el bloque.</p>
+                                @if ($isMultipleCustomers)
+                                    <p id="collection-delivered-by-help" class="mt-1 text-xs text-muted">Aplica a todos
+                                        los cobros.</p>
+                                @elseif ($isBlock)
+                                    <p id="collection-delivered-by-help" class="mt-1 text-xs text-muted">Aplica a todo
+                                        el bloque.</p>
                                 @endif
                                 @error('delivered_by_user_id')
                                     <p class="field-error">{{ $message }}</p>
@@ -1094,9 +1618,11 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                     {{-- Respaldo --}}
                     <fieldset class="border-t border-line pt-6">
                         <legend class="sr-only">Respaldo</legend>
-                        <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted" aria-hidden="true">Respaldo</p>
+                        <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted" aria-hidden="true">
+                            Respaldo</p>
 
                         <div class="grid gap-4">
+                            @if (!$isMultipleCustomers)
                             <div>
                                 <label for="collection-proof" class="label">
                                     Comprobante <span class="font-normal text-muted">(opcional)</span>
@@ -1107,20 +1633,22 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                         class="block w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-brand-700 hover:file:bg-brand-100">
                                     <div class="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
                                         <span>JPG, PNG, WEBP o PDF · máx. 5 MB</span>
-                                        <span wire:loading wire:target="proof" class="font-medium text-brand-700">Subiendo…</span>
+                                        <span wire:loading wire:target="proof"
+                                            class="font-medium text-brand-700">Subiendo…</span>
                                     </div>
                                 </div>
                                 @error('proof')
                                     <p class="field-error">{{ $message }}</p>
                                 @enderror
                             </div>
+                            @endif
 
                             <div>
                                 <label for="collection-notes" class="label">
                                     Notas <span class="font-normal text-muted">(opcional)</span>
                                 </label>
-                                <textarea id="collection-notes" rows="3" maxlength="1000" wire:model="notes"
-                                    class="input resize-y" placeholder="Información adicional para el equipo de cobranzas"></textarea>
+                                <textarea id="collection-notes" rows="3" maxlength="1000" wire:model="notes" class="input resize-y"
+                                    placeholder="Información adicional para el equipo de cobranzas"></textarea>
                                 @error('notes')
                                     <p class="field-error">{{ $message }}</p>
                                 @enderror
@@ -1134,7 +1662,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                             <div>
                                 <label for="collection-duplicate-confirmed"
                                     class="flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 transition has-[:checked]:border-amber-400 has-[:checked]:bg-amber-100/60">
-                                    <input id="collection-duplicate-confirmed" type="checkbox" wire:model="duplicateConfirmed"
+                                    <input id="collection-duplicate-confirmed" type="checkbox"
+                                        wire:model="duplicateConfirmed"
                                         class="mt-0.5 size-4 shrink-0 rounded border-amber-300 text-amber-700 focus:ring-amber-500">
                                     <span>Entiendo que podría tratarse de un cobro duplicado y aun así quiero registrarlo.</span>
                                 </label>
@@ -1149,7 +1678,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 class="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas p-4 text-sm text-ink transition has-[:checked]:border-brand-300 has-[:checked]:bg-brand-50/50">
                                 <input id="collection-confirmed" type="checkbox" wire:model="confirmed"
                                     class="mt-0.5 size-4 shrink-0 rounded border-line text-brand-700 focus:ring-brand-500">
-                                <span>Confirmo que los datos del cobro son correctos y que adjunté el comprobante cuando correspondía.</span>
+                                <span>Confirmo que los datos del cobro son correctos y que adjunté el comprobante cuando
+                                    correspondía.</span>
                             </label>
                             @error('confirmed')
                                 <p class="field-error">{{ $message }}</p>
@@ -1159,18 +1689,22 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 </div>
 
                 {{-- Acciones: fijas en móvil, estáticas en desktop --}}
-                <div class="sticky bottom-0 z-10 flex flex-col-reverse gap-2 rounded-b-[inherit] border-t border-line bg-surface/95 px-4 py-3 backdrop-blur sm:static sm:flex-row sm:items-center sm:justify-between sm:bg-surface sm:px-6 sm:py-4">
-                    <button type="button" wire:click="backToSelection" class="btn btn-outline w-full justify-center sm:w-auto">
+                <div
+                    class="sticky bottom-0 z-10 flex flex-col-reverse gap-2 rounded-b-[inherit] border-t border-line bg-surface/95 px-4 py-3 backdrop-blur sm:static sm:flex-row sm:items-center sm:justify-between sm:bg-surface sm:px-6 sm:py-4">
+                    <button type="button" wire:click="backToSelection"
+                        class="btn btn-outline w-full justify-center sm:w-auto">
                         Volver a la selección
                     </button>
 
-                    <button type="submit" wire:loading.attr="disabled" wire:target="save,proof"
+                    <button type="submit" wire:loading.attr="disabled" wire:target="save,proof,payments"
                         class="btn btn-dark w-full justify-center disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto">
-                        <svg wire:loading wire:target="save" class="size-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+                        <svg wire:loading wire:target="save" class="size-4 animate-spin" fill="none"
+                            viewBox="0 0 24 24" aria-hidden="true">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
+                                stroke-width="4" />
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v4a4 4 0 0 0-4 4H4z" />
                         </svg>
-                        <span wire:loading.remove wire:target="save">Registrar cobro</span>
+                        <span wire:loading.remove wire:target="save">{{ $isMultipleCustomers ? "Registrar {$customerCount} cobros" : 'Registrar cobro' }}</span>
                         <span wire:loading wire:target="save">Registrando…</span>
                     </button>
                 </div>

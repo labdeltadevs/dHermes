@@ -2,6 +2,7 @@
 
 use App\Actions\Cash\AddCashSessionItem;
 use App\Actions\Collection\RegisterCollection;
+use App\Actions\Collection\RegisterCollectionBatch;
 use App\Actions\Collection\RegisterCollectionBlock;
 use App\Enums\CollectionKind;
 use App\Enums\CollectionStatus;
@@ -19,6 +20,8 @@ use App\Support\Collection\CollectionReportData;
 use App\Support\Verification\IssueVerificationCode;
 use App\Support\Verification\VerificationResult;
 use App\Support\Verification\VerifyCode;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 
@@ -313,7 +316,7 @@ it('does not open the confirmation step without selected invoices', function () 
         ->assertDontSee('Confirmo que los datos del cobro son correctos');
 });
 
-it('does not allow selecting another customer invoice in the embedded form', function () {
+it('allows selecting invoices from several customers in the embedded form', function () {
     $scenario = collectionBlockScenario();
     $this->actingAs($scenario['seller']);
 
@@ -321,11 +324,13 @@ it('does not allow selecting another customer invoice in the embedded form', fun
         ->assertOk()
         ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
         ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
-        ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id])
-        ->assertHasErrors('invoices');
+        ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id, $scenario['invoiceOtherCustomer']->id])
+        ->assertHasNoErrors()
+        ->assertSee('2 clientes · 2 facturas')
+        ->assertSee('1.700,00');
 });
 
-it('does not allow selecting an invoice from another customer in the create page', function () {
+it('allows selecting invoices from several customers in the create page', function () {
     $scenario = collectionBlockScenario();
     $this->actingAs($scenario['seller']);
 
@@ -333,8 +338,406 @@ it('does not allow selecting an invoice from another customer in the create page
         ->assertOk()
         ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
         ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id, $scenario['invoiceOtherCustomer']->id])
+        ->assertHasNoErrors();
+});
+
+it('does not allow selecting an invoice in another currency', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->assertOk()
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceUsd']->id)
         ->assertSet('selectedInvoiceIds', [$scenario['invoiceA']->id])
-        ->assertHasErrors('invoices');
+        ->assertHasErrors('invoices')
+        ->assertSee('Otra moneda');
+});
+
+it('registers one collection per customer through the batch action', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    $events = app(RegisterCollectionBatch::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceOtherCustomer']->id, $scenario['invoiceB']->id, $scenario['invoiceA']->id],
+        [
+            $scenario['customer']->id => [
+                'payment_method' => PaymentMethod::DepositTransfer->value,
+                'voucher_code' => 'V-BATCH-001',
+                'local_amount' => null,
+                'proof' => null,
+                'expected_total' => 1500,
+            ],
+            $scenario['otherCustomer']->id => [
+                'payment_method' => PaymentMethod::DepositTransfer->value,
+                'voucher_code' => 'V-BATCH-001',
+                'local_amount' => 700,
+                'proof' => null,
+                'expected_total' => 700,
+            ],
+        ],
+        [
+            'currency' => 'BOB',
+            'delivered_by_user_id' => $scenario['peer']->id,
+            'collected_on' => now()->toDateString(),
+            'notes' => 'Pago de dos clientes',
+        ],
+    );
+
+    expect(CollectionEvent::query()->count())->toBe(2)
+        ->and($events)->toHaveCount(2)
+        ->and(collect($events)->pluck('voucher_code')->unique()->values()->all())->toBe(['V-BATCH-001'])
+        ->and(collect($events)->pluck('voucher_item')->sort()->values()->all())->toBe([1, 2]);
+
+    $customerEvent = collect($events)->firstWhere('invoice_id', $scenario['invoiceA']->id);
+    $otherEvent = collect($events)->firstWhere('invoice_id', $scenario['invoiceOtherCustomer']->id);
+
+    expect($customerEvent)->not->toBeNull()
+        ->and((float) $customerEvent?->amount)->toBe(1500.0)
+        ->and($customerEvent?->invoiceLines)->toHaveCount(2)
+        ->and($customerEvent?->delivered_by_user_id)->toBe($scenario['peer']->id)
+        ->and($customerEvent?->notes)->toBe('Pago de dos clientes');
+
+    expect($otherEvent)->not->toBeNull()
+        ->and((float) $otherEvent?->amount)->toBe(700.0)
+        ->and($otherEvent?->invoiceLines)->toHaveCount(1)
+        ->and($otherEvent?->voucher_code)->toBe('V-BATCH-001')
+        ->and((float) $otherEvent?->local_amount)->toBe(700.0);
+});
+
+it('rolls back every customer collection and deletes stored proofs when a later group fails', function () {
+    Storage::fake('local');
+
+    $scenario = collectionBlockScenario();
+
+    $scenario['invoiceOtherCustomer']->update([
+        'due_date' => now()->addDays(30)->toDateString(),
+    ]);
+
+    CollectionEvent::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'invoice_id' => $scenario['invoiceOtherCustomer']->id,
+        'seller_user_id' => $scenario['seller']->id,
+        'amount' => 100,
+        'currency' => 'BOB',
+        'collected_on' => now()->toDateString(),
+        'status' => CollectionStatus::Pending,
+        'kind' => CollectionKind::Partial,
+        'number' => 92,
+        'number_code' => 'BLQ-000000092',
+    ]);
+
+    $this->actingAs($scenario['seller']);
+
+    expect(fn () => app(RegisterCollectionBatch::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id, $scenario['invoiceB']->id, $scenario['invoiceOtherCustomer']->id],
+        [
+            $scenario['customer']->id => [
+                'payment_method' => PaymentMethod::Cash->value,
+                'voucher_code' => null,
+                'local_amount' => null,
+                'proof' => UploadedFile::fake()->image('comprobante.jpg'),
+                'expected_total' => 1500,
+            ],
+            $scenario['otherCustomer']->id => [
+                'payment_method' => PaymentMethod::Cash->value,
+                'voucher_code' => null,
+                'local_amount' => null,
+                'proof' => null,
+                'expected_total' => 700,
+            ],
+        ],
+        [
+            'currency' => 'BOB',
+            'delivered_by_user_id' => null,
+            'collected_on' => now()->toDateString(),
+            'notes' => null,
+        ],
+    ))->toThrow(ValidationException::class);
+
+    expect(CollectionEvent::query()->count())->toBe(1)
+        ->and(Storage::disk('local')->allFiles())->toBe([]);
+});
+
+it('shares one voucher across the customers of the same batch', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    $events = app(RegisterCollectionBatch::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id, $scenario['invoiceOtherCustomer']->id],
+        [
+            $scenario['customer']->id => [
+                'payment_method' => PaymentMethod::Check->value,
+                'voucher_code' => 'V-DUP-001',
+                'expected_total' => 1000,
+            ],
+            $scenario['otherCustomer']->id => [
+                'payment_method' => PaymentMethod::Check->value,
+                'voucher_code' => 'V-DUP-001',
+                'expected_total' => 700,
+            ],
+        ],
+        [
+            'currency' => 'BOB',
+            'delivered_by_user_id' => null,
+            'collected_on' => now()->toDateString(),
+            'notes' => null,
+        ],
+    );
+
+    expect($events)->toHaveCount(2)
+        ->and(CollectionEvent::query()->count())->toBe(2)
+        ->and(collect($events)->pluck('voucher_code')->unique()->values()->all())->toBe(['V-DUP-001'])
+        ->and(collect($events)->pluck('voucher_item')->sort()->values()->all())->toBe([1, 2]);
+});
+
+it('rejects a batch whose voucher already belongs to another operation', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceB']->id],
+        collectionBlockPayload([
+            'payment_method' => PaymentMethod::Check->value,
+            'voucher_code' => 'V-DUP-002',
+            'amount' => 500,
+            'expected_total' => null,
+        ]),
+    );
+
+    expect(fn () => app(RegisterCollectionBatch::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id, $scenario['invoiceOtherCustomer']->id],
+        [
+            $scenario['customer']->id => [
+                'payment_method' => PaymentMethod::Check->value,
+                'voucher_code' => 'V-DUP-002',
+                'expected_total' => 1000,
+            ],
+            $scenario['otherCustomer']->id => [
+                'payment_method' => PaymentMethod::Check->value,
+                'voucher_code' => 'V-DUP-002',
+                'expected_total' => 700,
+            ],
+        ],
+        [
+            'currency' => 'BOB',
+            'delivered_by_user_id' => null,
+            'collected_on' => now()->toDateString(),
+            'notes' => null,
+        ],
+    ))->toThrow(ValidationException::class);
+
+    expect(CollectionEvent::query()->count())->toBe(1);
+});
+
+it('rejects a batch without a payment for every customer or mixing currencies', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    expect(fn () => app(RegisterCollectionBatch::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id, $scenario['invoiceOtherCustomer']->id],
+        [
+            $scenario['customer']->id => [
+                'payment_method' => PaymentMethod::Cash->value,
+                'expected_total' => 1000,
+            ],
+        ],
+        [
+            'currency' => 'BOB',
+            'delivered_by_user_id' => null,
+            'collected_on' => now()->toDateString(),
+            'notes' => null,
+        ],
+    ))->toThrow(ValidationException::class);
+
+    expect(fn () => app(RegisterCollectionBatch::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id, $scenario['invoiceUsd']->id],
+        [
+            $scenario['customer']->id => [
+                'payment_method' => PaymentMethod::Cash->value,
+                'expected_total' => 1300,
+            ],
+        ],
+        [
+            'currency' => 'BOB',
+            'delivered_by_user_id' => null,
+            'collected_on' => now()->toDateString(),
+            'notes' => null,
+        ],
+    ))->toThrow(ValidationException::class);
+
+    expect(CollectionEvent::query()->count())->toBe(0);
+});
+
+it('registers one collection per customer from the create page', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->assertOk()
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceB']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->assertSet('selectedInvoiceIds', [
+            $scenario['invoiceA']->id,
+            $scenario['invoiceB']->id,
+            $scenario['invoiceOtherCustomer']->id,
+        ])
+        ->assertSee('2 clientes · 3 facturas')
+        ->assertSee('2.200,00')
+        ->call('openConfirmation')
+        ->assertSet('showConfirmation', true)
+        ->assertSee('Datos de los cobros')
+        ->assertSee('Pago por cliente')
+        ->assertSee('Total general')
+        ->assertSee('Registrar 2 cobros')
+        ->set('sharedPaymentMethod', PaymentMethod::DepositTransfer->value)
+        ->assertSet('payments.'.$scenario['customer']->id.'.payment_method', PaymentMethod::DepositTransfer->value)
+        ->assertSet('payments.'.$scenario['otherCustomer']->id.'.payment_method', PaymentMethod::DepositTransfer->value)
+        ->set('payments.'.$scenario['otherCustomer']->id.'.local_amount', '700')
+        ->set('sharedVoucherCode', 'V-UI-002')
+        ->assertSet('payments.'.$scenario['customer']->id.'.voucher_code', 'V-UI-002')
+        ->assertSet('payments.'.$scenario['otherCustomer']->id.'.voucher_code', 'V-UI-002')
+        ->set('collectedOn', now()->toDateString())
+        ->set('deliveredById', $scenario['peer']->id)
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertRedirect(route('collections.index'));
+
+    $events = CollectionEvent::query()->get();
+
+    expect($events)->toHaveCount(2)
+        ->and($events->pluck('amount')->map(fn ($amount): float => (float) $amount)->sort()->values()->all())
+        ->toBe([700.0, 1500.0])
+        ->and($events->pluck('payment_method')->unique()->values()->all())->toBe([PaymentMethod::DepositTransfer])
+        ->and($events->pluck('voucher_code')->unique()->values()->all())->toBe(['V-UI-002'])
+        ->and($events->pluck('voucher_item')->sort()->values()->all())->toBe([1, 2]);
+
+    $otherEvent = $events->firstWhere('invoice_id', $scenario['invoiceOtherCustomer']->id);
+
+    expect($otherEvent?->voucher_code)->toBe('V-UI-002')
+        ->and((float) $otherEvent?->local_amount)->toBe(700.0);
+});
+
+it('copies the shared voucher to every customer payment while typing', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->call('openConfirmation')
+        ->set('payments.'.$scenario['customer']->id.'.payment_method', PaymentMethod::Check->value)
+        ->set('payments.'.$scenario['otherCustomer']->id.'.payment_method', PaymentMethod::Check->value)
+        ->assertSet('sharedVoucherCode', '')
+        ->set('sharedVoucherCode', '1120101023')
+        ->assertSet('payments.'.$scenario['customer']->id.'.voucher_code', '1120101023')
+        ->assertSet('payments.'.$scenario['otherCustomer']->id.'.voucher_code', '1120101023')
+        ->assertSee('Id. Transferencia / Voucher')
+        ->assertSee('Se copia en todos los clientes');
+});
+
+it('copies the shared payment method to every customer payment while typing', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->call('openConfirmation')
+        ->set('payments.'.$scenario['otherCustomer']->id.'.payment_method', PaymentMethod::Cash->value)
+        ->set('sharedPaymentMethod', PaymentMethod::Check->value)
+        ->assertSet('payments.'.$scenario['customer']->id.'.payment_method', PaymentMethod::Check->value)
+        ->assertSet('payments.'.$scenario['otherCustomer']->id.'.payment_method', PaymentMethod::Check->value)
+        ->assertSee('Se aplica a todos los clientes');
+});
+
+it('seeds the shared payment data when moving from one customer to several', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->set('paymentMethod', PaymentMethod::Check->value)
+        ->set('voucherCode', 'V-SEED-001')
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->assertSet('sharedPaymentMethod', PaymentMethod::Check->value)
+        ->assertSet('sharedVoucherCode', 'V-SEED-001')
+        ->assertSet('payments.'.$scenario['customer']->id.'.payment_method', PaymentMethod::Check->value)
+        ->assertSet('payments.'.$scenario['otherCustomer']->id.'.payment_method', PaymentMethod::Check->value)
+        ->assertSet('payments.'.$scenario['customer']->id.'.voucher_code', 'V-SEED-001')
+        ->assertSet('payments.'.$scenario['otherCustomer']->id.'.voucher_code', 'V-SEED-001');
+});
+
+it('gives a customer added later the shared method and voucher', function () {
+    $scenario = collectionBlockScenario();
+    $thirdCustomer = Customer::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'sales_rep_id' => $scenario['rep']->id,
+        'name' => 'Cliente Tardío',
+        'cardcode' => 'C-BLQ-03',
+    ]);
+    $thirdInvoice = Invoice::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'customer_id' => $thirdCustomer->id,
+        'sales_rep_id' => $scenario['rep']->id,
+        'number' => 'FAC-BLOQ-D',
+        'currency' => 'BOB',
+        'total' => 300,
+        'balance' => 300,
+    ]);
+
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->set('sharedPaymentMethod', PaymentMethod::Check->value)
+        ->set('sharedVoucherCode', 'V-LATE-001')
+        ->call('toggleInvoiceSelection', $thirdInvoice->id)
+        ->assertSet('payments.'.$thirdCustomer->id.'.payment_method', PaymentMethod::Check->value)
+        ->assertSet('payments.'.$thirdCustomer->id.'.voucher_code', 'V-LATE-001');
+});
+
+it('keeps the remaining customer payment when going back to a single customer', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->set('sharedPaymentMethod', PaymentMethod::Check->value)
+        ->set('sharedVoucherCode', 'V-BACK-001')
+        ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)
+        ->assertSet('paymentMethod', PaymentMethod::Check->value)
+        ->assertSet('voucherCode', 'V-BACK-001')
+        ->assertSet('sharedPaymentMethod', '')
+        ->assertSet('sharedVoucherCode', '');
+});
+
+it('shows the transfer voucher field only for methods that require it', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-create')
+        ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
+        ->call('openConfirmation')
+        ->assertDontSee('Id. Transferencia / Voucher')
+        ->set('paymentMethod', PaymentMethod::DepositTransfer->value)
+        ->assertSee('Id. Transferencia / Voucher')
+        ->set('paymentMethod', PaymentMethod::Qr->value)
+        ->assertDontSee('Id. Transferencia / Voucher')
+        ->set('paymentMethod', PaymentMethod::Other->value)
+        ->assertSee('Id. Transferencia / Voucher');
 });
 
 it('finds a block by any of its invoices and reports all invoice numbers', function () {

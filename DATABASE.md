@@ -219,6 +219,7 @@ Cobro registrado por un vendedor o cobrador.
 | `rejection_reason` | `TEXT` | Sí | — |
 | `notes` | `TEXT` | Sí | — |
 | `voucher_code` | `VARCHAR(64)` | Sí | — |
+| `voucher_item` | `SMALLINT` | No | `0` | Posición del cobro dentro de un comprobante compartido; `0` en cobros sueltos |
 | `proof_disk` | `VARCHAR(32)` | Sí | — |
 | `proof_path` | `VARCHAR(512)` | Sí | — |
 | `proof_original_name` | `VARCHAR(255)` | Sí | — |
@@ -231,7 +232,7 @@ Cobro registrado por un vendedor o cobrador.
 
 `erp_docnum` es obligatorio a nivel de aplicación al aceptar un cobro, debe ser numérico y es único por empresa. El índice único `(tenant_id, erp_docnum)` permite múltiples valores nulos. `reviewed_by`, `reviewed_at` y `rejection_reason` registran la revisión del administrador o supervisor.
 
-**Bloques de facturas:** un cobro regular es un único pago (un correlativo, un QR, un voucher, un comprobante, un DocNum y un ítem de arqueo). `amount` es el total del bloque y equivale a la suma de sus líneas en `collection_event_invoices`. Con dos o más facturas el cobro es siempre `full`, todas las facturas pertenecen al mismo cliente y a la misma moneda, y cada línea cobra el saldo completo de su factura; con una sola factura se mantiene el flujo total/parcial existente. `local_amount` es a nivel de bloque: si la moneda del bloque es la moneda local de la empresa el servidor lo iguala al total, y si es moneda extranjera se guarda el importe local indicado sin prorratear por factura. Los registros históricos recibieron una única línea por su factura principal.
+**Bloques de facturas:** un cobro regular es un único pago (un correlativo, un QR, un voucher, un comprobante, un DocNum y un ítem de arqueo). `amount` es el total del bloque y equivale a la suma de sus líneas en `collection_event_invoices`. Con dos o más facturas el cobro es siempre `full`, todas las facturas pertenecen al mismo cliente y a la misma moneda, y cada línea cobra el saldo completo de su factura; con una sola factura se mantiene el flujo total/parcial existente. `local_amount` es a nivel de bloque: si la moneda del bloque es la moneda local de la empresa el servidor lo iguala al total, y si es moneda extranjera se guarda el importe local indicado sin prorratear por factura. Los registros históricos recibieron una única línea por su factura principal. Si la selección incluye facturas de varios clientes (siempre en una misma moneda), se registra un cobro independiente por cliente dentro de una sola operación atómica. Los cobros de un mismo comprobante comparten `voucher_code` y se numeran con `voucher_item` 1..N; el índice único es `(tenant_id, voucher_code, voucher_item)`, y los cobros sueltos usan `voucher_item = 0`.
 
 **Versiones de firma:** `verification_version = 1` usa el payload histórico con el escalar `invoice_id` (incluye los cobros flash). `verification_version = 2` se usa en los cobros regulares nuevos y firma `version`, el total y la lista ordenada de líneas (`invoice_id` + `amount`); los códigos v1 ya emitidos siguen siendo válidos.
 

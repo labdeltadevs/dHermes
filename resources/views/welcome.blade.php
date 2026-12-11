@@ -21,7 +21,7 @@
             --accent: #e7653b;
             --accent-dark: #a94327;
             --green: #4f6856;
-            --sans: Inter, "Segoe UI", Helvetica, Arial, sans-serif;
+            --sans: 'Pontano Sans', "Segoe UI", Helvetica, Arial, sans-serif;
             --serif: Georgia, "Times New Roman", serif;
             --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
         }
