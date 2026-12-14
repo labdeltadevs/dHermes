@@ -68,4 +68,12 @@ class CollectionEventFactory extends Factory
             'reviewed_at' => now(),
         ]);
     }
+
+    public function cancelled(): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'status' => CollectionStatus::Cancelled,
+            'reviewed_at' => now(),
+        ]);
+    }
 }

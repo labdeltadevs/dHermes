@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Enums\Permission;
 use App\Enums\TenantRole;
+use App\Support\Permissions\TenantRoleSyncer;
 use App\Support\Tenancy\CurrentTenant;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -171,7 +173,8 @@ class User extends Authenticatable
         }
 
         if ($membership->role === TenantRole::Collector) {
-            return $customer->collector_user_id === $this->id;
+            return $this->canViewAllPortfolio($membership)
+                || $customer->collector_user_id === $this->id;
         }
 
         return false;
@@ -195,7 +198,8 @@ class User extends Authenticatable
         }
 
         if ($membership->role === TenantRole::Collector) {
-            return $invoice->customer?->collector_user_id === $this->id;
+            return $this->canViewAllPortfolio($membership)
+                || $invoice->customer?->collector_user_id === $this->id;
         }
 
         return false;
@@ -222,10 +226,40 @@ class User extends Authenticatable
         }
 
         if ($membership->role === TenantRole::Collector) {
-            return $receipt->customer?->collector_user_id === $this->id;
+            return $this->canViewAllPortfolio($membership)
+                || $receipt->customer?->collector_user_id === $this->id;
         }
 
         return false;
+    }
+
+    public function hasAdditionalPermission(Permission $permission, ?TenantUser $membership = null): bool
+    {
+        $membership ??= $this->currentMembership();
+
+        if ($membership === null || ! $membership->active) {
+            return false;
+        }
+
+        $additionalPermissions = $membership->role->additionalPermissions();
+
+        if (! in_array($permission, $additionalPermissions, true)) {
+            return false;
+        }
+
+        try {
+            return app(TenantRoleSyncer::class)->withTeam(
+                $membership->tenant_id,
+                fn (): bool => $this->can($permission->value),
+            );
+        } finally {
+            $this->unsetRelation('roles')->unsetRelation('permissions');
+        }
+    }
+
+    public function canViewAllPortfolio(?TenantUser $membership = null): bool
+    {
+        return $this->hasAdditionalPermission(Permission::PortfolioViewAll, $membership);
     }
 
     public function initials(): string

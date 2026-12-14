@@ -91,6 +91,10 @@ Route::livewire('/admin/asignaciones', 'pages::admin.assignments')
     ->middleware(['auth', 'can:assignments.manage'])
     ->name('admin.assignments');
 
+Route::livewire('/admin/permisos', 'pages::admin.permissions')
+    ->middleware(['auth', 'can:users.manage'])
+    ->name('admin.permissions');
+
 Route::livewire('/admin/auditoria', 'pages::admin.audit')
     ->middleware(['auth', 'can:viewAny,App\Models\AuditEvent'])
     ->name('admin.audit');

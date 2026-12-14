@@ -1,10 +1,12 @@
 <?php
 
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\SalesRep;
 use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Models\User;
+use App\Support\Permissions\TenantRoleSyncer;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -82,4 +84,23 @@ function memberFor(
     ]);
 
     return $user;
+}
+
+function grantAdditionalPermission(User $user, Tenant $tenant, Permission $permission): void
+{
+    app(TenantRoleSyncer::class)->withTeam(
+        $tenant->id,
+        function () use ($user, $permission): void {
+            $user->givePermissionTo($permission->value);
+        },
+    );
+}
+
+function allowsInTenant(User $user, Tenant $tenant, Permission $permission): bool
+{
+    return app(TenantRoleSyncer::class)->withTeam($tenant->id, function () use ($user, $permission): bool {
+        $user->unsetRelation('roles')->unsetRelation('permissions');
+
+        return $user->can($permission->value);
+    });
 }

@@ -36,12 +36,13 @@ new class extends Component {
 
         $recent = $user instanceof User ? Export::query()->where('user_id', $user->id)->latest()->limit(4)->get()->all() : [];
 
-        $deletableCount = $user instanceof User
-            ? Export::query()
-                ->where('user_id', $user->id)
-                ->whereIn('status', [ExportStatus::Done->value, ExportStatus::Failed->value])
-                ->count()
-            : 0;
+        $deletableCount =
+            $user instanceof User
+                ? Export::query()
+                    ->where('user_id', $user->id)
+                    ->whereIn('status', [ExportStatus::Done->value, ExportStatus::Failed->value])
+                    ->count()
+                : 0;
 
         return $this->view()->with([
             'recent' => $recent,
@@ -61,23 +62,24 @@ new class extends Component {
 
 <div @if ($hasActive) wire:poll.5s @endif>
     @if ($recent !== [])
-        <div class="relative inline-block" x-data="{ open: false, confirmDelete: false }"
-            x-on:click.outside="open = false; confirmDelete = false"
+        <div class="relative inline-block" x-data="{ open: false, confirmDelete: false }" x-on:click.outside="open = false; confirmDelete = false"
             x-on:keydown.escape.window="open = false; confirmDelete = false">
 
             {{-- Píldora resumen (una sola línea) --}}
             <button type="button" x-on:click="open = !open" :aria-expanded="open" aria-haspopup="true"
-                class="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white py-1.5 pl-3 pr-2.5 text-xs shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition hover:border-black/20 hover:bg-[#FAFAF8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
+                class="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white py-1.5 px-2 text-xs shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition hover:border-black/20 hover:bg-[#FAFAF8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
                 :class="open && 'border-black/20 bg-[#FAFAF8]'">
 
-                <span class="relative flex size-2 shrink-0">
+                <span class="relative flex size-4 shrink-0 items-center justify-center">
                     @if ($activeCount > 0)
-                        <span class="absolute inline-flex size-full animate-ping rounded-full bg-brand-500/60"></span>
-                        <span class="relative inline-flex size-2 rounded-full bg-brand-500"></span>
+                        {{-- Aro giratorio suave + núcleo fijo --}}
+                        <span
+                            class="absolute inset-0 animate-[spin_1.2s_linear_infinite] rounded-full border-[1.5px] border-brand-500/20 border-t-brand-500"></span>
+                        <span class="size-1 rounded-full bg-brand-500"></span>
                     @elseif ($failedCount > 0 && $readyCount === 0)
-                        <span class="relative inline-flex size-2 rounded-full bg-rose-500"></span>
+                        <span class="size-2 rounded-full bg-rose-500 ring-4 ring-rose-500/15"></span>
                     @else
-                        <span class="relative inline-flex size-2 rounded-full bg-emerald-500"></span>
+                        <span class="size-2 rounded-full bg-emerald-500 ring-4 ring-emerald-500/15"></span>
                     @endif
                 </span>
 
@@ -195,8 +197,7 @@ new class extends Component {
                             y sus archivos. Las que están en curso se conservan.
                         </p>
                         <div class="flex items-center justify-end gap-2">
-                            <button type="button" x-on:click="confirmDelete = false"
-                                class="btn btn-outline btn-sm">
+                            <button type="button" x-on:click="confirmDelete = false" class="btn btn-outline btn-sm">
                                 Cancelar
                             </button>
                             <button type="button" wire:click="deleteAll" x-on:click="confirmDelete = false"

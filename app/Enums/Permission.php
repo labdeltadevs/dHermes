@@ -7,6 +7,7 @@ enum Permission: string
     case UsersManage = 'users.manage';
     case AssignmentsManage = 'assignments.manage';
     case PortfolioView = 'portfolio.view';
+    case PortfolioViewAll = 'portfolio.view.all';
     case ReceiptsView = 'receipts.view';
     case CollectionsView = 'collections.view';
     case CollectionsCreate = 'collections.create';
@@ -26,6 +27,7 @@ enum Permission: string
             self::UsersManage => 'Gestionar usuarios',
             self::AssignmentsManage => 'Gestionar asignaciones',
             self::PortfolioView => 'Ver cartera',
+            self::PortfolioViewAll => 'Ver toda la cartera',
             self::ReceiptsView => 'Ver cobros',
             self::CollectionsView => 'Ver cobranzas',
             self::CollectionsCreate => 'Registrar cobranzas',

@@ -31,8 +31,10 @@ final class SellerPortfolioQuery
 
             $query->where('sales_rep_id', $membership->sales_rep_id);
         } elseif ($membership->role === TenantRole::Collector) {
-            $query->whereHas('customer', fn (Builder $customer): Builder => $customer
-                ->where('collector_user_id', $user->id));
+            if (! $user->canViewAllPortfolio($membership)) {
+                $query->whereHas('customer', fn (Builder $customer): Builder => $customer
+                    ->where('collector_user_id', $user->id));
+            }
         } elseif (! $membership->role->canApprove()) {
             abort(403);
         }

@@ -4,6 +4,7 @@ namespace App\Policies;
 
 use App\Enums\CollectionStatus;
 use App\Enums\Permission;
+use App\Enums\TenantRole;
 use App\Models\CollectionEvent;
 use App\Models\Invoice;
 use App\Models\User;
@@ -30,6 +31,12 @@ class CollectionEventPolicy
 
         if ($collectionEvent->seller_user_id === $user->id) {
             return true;
+        }
+
+        $membership = $user->currentMembership();
+
+        if ($membership !== null && $membership->role === TenantRole::Collector) {
+            return false;
         }
 
         return $collectionEvent->invoice !== null && $user->canAccessInvoice($collectionEvent->invoice);

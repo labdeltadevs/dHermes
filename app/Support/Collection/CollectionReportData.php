@@ -179,57 +179,64 @@ final class CollectionReportData
 
     /**
      * Bloques de entrega por cobrador para la hoja «Arqueo»: un bloque por
-     * vendedor («Cobrado por») y estado del cobro, con una fila por método de
-     * pago y moneda dentro (nunca se mezclan monedas ni estados en un mismo
-     * monto). Ordenados por vendedor y luego por el orden del enum de estado.
+     * vendedor («Cobrado por») y estado del cobro (excluyendo «Anulado»), con
+     * 5 filas por cada moneda presente (los 5 métodos del enum en orden),
+     * mostrando 0.00 cuando no hay monto. Ordenados por vendedor, estado y
+     * luego moneda.
      *
      * @return Collection<int, array{
      *     seller: string,
      *     status: string,
      *     status_label: string,
-     *     methods: array<int, array{label: string, method: string, currency: string, total: float, count: int}>
+     *     methods: list<array{label: string, method: string, currency: string, total: float, count: int}>
      * }>
      */
     public function deliveryBlocks(): Collection
     {
-        $methodOrder = [];
-
-        foreach (PaymentMethod::cases() as $index => $method) {
-            $methodOrder[$method->value] = $index;
-        }
-
         $blocks = [];
 
         foreach ($this->rows->groupBy('seller')->sortKeys() as $seller => $sellerRows) {
             foreach (CollectionStatus::cases() as $status) {
+                if ($status === CollectionStatus::Cancelled) {
+                    continue;
+                }
+
                 $statusRows = $sellerRows->where('status_value', $status->value);
 
                 if ($statusRows->isEmpty()) {
                     continue;
                 }
 
+                $currencies = $statusRows
+                    ->pluck('currency')
+                    ->map(fn (mixed $currency): string => (string) $currency)
+                    ->unique()
+                    ->sort()
+                    ->values();
+
+                $methods = [];
+
+                foreach ($currencies as $currency) {
+                    $currencyRows = $statusRows->where('currency', $currency);
+
+                    foreach (PaymentMethod::cases() as $method) {
+                        $methodRows = $currencyRows->where('method', $method->value);
+
+                        $methods[] = [
+                            'label' => $method->label(),
+                            'method' => $method->value,
+                            'currency' => $currency,
+                            'total' => (float) $methodRows->sum('amount'),
+                            'count' => $methodRows->count(),
+                        ];
+                    }
+                }
+
                 $blocks[] = [
                     'seller' => (string) $seller,
                     'status' => $status->value,
                     'status_label' => $status->label(),
-                    'methods' => $statusRows
-                        ->groupBy(fn (array $row): string => $row['method'].'|'.$row['currency'])
-                        ->map(function (Collection $methodRows): array {
-                            $first = $methodRows->first() ?? [];
-                            $currency = (string) ($first['currency'] ?? '');
-
-                            return [
-                                'label' => (string) ($first['method_label'] ?? ''),
-                                'method' => (string) ($first['method'] ?? ''),
-                                'currency' => $currency,
-                                'total' => (float) $methodRows->sum('amount'),
-                                'count' => $methodRows->count(),
-                            ];
-                        })
-                        ->sort(fn (array $left, array $right): int => (($methodOrder[$left['method']] ?? PHP_INT_MAX) <=> ($methodOrder[$right['method']] ?? PHP_INT_MAX))
-                            ?: strcmp($left['currency'], $right['currency']))
-                        ->values()
-                        ->all(),
+                    'methods' => $methods,
                 ];
             }
         }

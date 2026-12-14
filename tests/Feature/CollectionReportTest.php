@@ -15,6 +15,7 @@ use App\Models\SalesRep;
 use App\Models\TenantUser;
 use App\Models\User;
 use App\Queries\CollectionQuery;
+use App\Support\Collection\CollectionReportData;
 use App\Support\Collection\CollectionReportFilters;
 use App\Support\Collection\CollectionReportPdfGenerator;
 use App\Support\Tenancy\CurrentTenant;
@@ -1049,12 +1050,6 @@ it('writes the delivery blocks by collector in the xlsx Arqueo sheet', function 
 
     expect($sheet)->not->toBeNull();
 
-    $names = [$scenario['seller']->name, $scenario['otherSeller']->name];
-    sort($names, SORT_STRING);
-    $sellerStart = $names[0] === $scenario['seller']->name ? 7 : 8;
-    $sellerEnd = $sellerStart + 2;
-    $otherStart = $sellerStart === 7 ? $sellerEnd + 1 : 7;
-
     $merges = array_keys($sheet?->getMergeCells() ?? []);
 
     expect($sheet?->getCell('A6')->getValue())->toBe('Cobrador')
@@ -1062,21 +1057,42 @@ it('writes the delivery blocks by collector in the xlsx Arqueo sheet', function 
         ->and($sheet?->getCell('C6')->getValue())->toBe('Monto')
         ->and($sheet?->getCell('D6')->getValue())->toBe('Recibido')
         ->and($sheet?->getCell('E6')->getValue())->toBe('Firma')
-        ->and($sheet?->getCell('A'.$sellerStart)->getValue())->toBe($scenario['seller']->name)
-        ->and($sheet?->getCell('A'.$otherStart)->getValue())->toBe($scenario['otherSeller']->name)
-        ->and($merges)->toContain('A'.$sellerStart.':A'.$sellerEnd)
-        ->and($merges)->toContain('E'.$sellerStart.':E'.$sellerEnd)
         ->and($sheet?->getPageSetup()->getRowsToRepeatAtTop())->toBe([1, 6])
         ->and($sheet?->getPageSetup()->getFitToWidth())->toBe(1);
+
+    // Find the row for each seller (blocks are sorted by seller name)
+    $sellerRow = null;
+    $otherRow = null;
+    for ($row = 7; $row <= 20; $row++) {
+        $value = $sheet?->getCell('A'.$row)->getValue();
+        if ($value === $scenario['seller']->name) {
+            $sellerRow = $row;
+        } elseif ($value === $scenario['otherSeller']->name) {
+            $otherRow = $row;
+        }
+    }
+
+    expect($sellerRow)->not->toBeNull()
+        ->and($otherRow)->not->toBeNull();
+
+    $sellerStart = $sellerRow;
+    $sellerEnd = $sellerStart + 4; // 5 payment methods
+    $otherStart = $otherRow;
+    $otherEnd = $otherStart + 4;
+
+    expect($merges)->toContain('A'.$sellerStart.':A'.$sellerEnd)
+        ->and($merges)->toContain('E'.$sellerStart.':E'.$sellerEnd)
+        ->and($merges)->toContain('A'.$otherStart.':A'.$otherEnd)
+        ->and($merges)->toContain('E'.$otherStart.':E'.$otherEnd);
 
     expect(array_map(
         fn (int $row): mixed => $sheet?->getCell('B'.$row)->getValue(),
         range($sellerStart, $sellerEnd),
-    ))->toBe(['Efectivo', 'QR', 'Depósito-Transferencia'])
+    ))->toBe(['Efectivo', 'QR', 'Depósito-Transferencia', 'Cheque', 'Otros'])
         ->and(array_map(
             fn (int $row): float => (float) $sheet?->getCell('C'.$row)->getValue(),
             range($sellerStart, $sellerEnd),
-        ))->toBe([100.0, 200.0, 50.0]);
+        ))->toBe([100.0, 200.0, 50.0, 0.0, 0.0]);
 
     foreach (range($sellerStart, $sellerEnd) as $row) {
         expect($sheet?->getCell('C'.$row)->getStyle()->getNumberFormat()->getFormatCode())
@@ -1111,22 +1127,35 @@ it('keeps currencies separate inside a collector block in the Arqueo sheet', fun
     $workbook = collectionReportWorkbook($contents);
     $sheet = $workbook->getSheetByName('Arqueo');
 
-    $names = [$scenario['seller']->name, $scenario['otherSeller']->name];
-    sort($names, SORT_STRING);
-    $sellerStart = $names[0] === $scenario['seller']->name ? 7 : 8;
-    $sellerEnd = $sellerStart + 3;
+    // Find the row for the seller (blocks are sorted by seller name)
+    $sellerRow = null;
+    for ($row = 7; $row <= 25; $row++) {
+        $value = $sheet?->getCell('A'.$row)->getValue();
+        if ($value === $scenario['seller']->name) {
+            $sellerRow = $row;
+            break;
+        }
+    }
+
+    expect($sellerRow)->not->toBeNull();
+
+    $sellerStart = $sellerRow;
+    $sellerEnd = $sellerStart + 9; // 5 BOB + 5 USD
 
     expect(array_keys($sheet?->getMergeCells() ?? []))->toContain('A'.$sellerStart.':A'.$sellerEnd)
         ->and(array_map(
             fn (int $row): mixed => $sheet?->getCell('B'.$row)->getValue(),
             range($sellerStart, $sellerEnd),
-        ))->toBe(['Efectivo', 'Efectivo', 'QR', 'Depósito-Transferencia'])
+        ))->toBe([
+            'Efectivo', 'QR', 'Depósito-Transferencia', 'Cheque', 'Otros', // BOB
+            'Efectivo', 'QR', 'Depósito-Transferencia', 'Cheque', 'Otros', // USD
+        ])
         ->and(array_map(
             fn (int $row): float => (float) $sheet?->getCell('C'.$row)->getValue(),
             range($sellerStart, $sellerEnd),
-        ))->toBe([100.0, 70.0, 200.0, 50.0])
+        ))->toBe([100.0, 200.0, 50.0, 0.0, 0.0, 70.0, 0.0, 0.0, 0.0, 0.0])
         ->and($sheet?->getCell('C'.$sellerStart)->getStyle()->getNumberFormat()->getFormatCode())->toContain('BOB')
-        ->and($sheet?->getCell('C'.($sellerStart + 1))->getStyle()->getNumberFormat()->getFormatCode())->toContain('USD');
+        ->and($sheet?->getCell('C'.($sellerStart + 5))->getStyle()->getNumberFormat()->getFormatCode())->toContain('USD');
 
     $workbook->disconnectWorksheets();
 });
@@ -1146,4 +1175,34 @@ it('writes an empty message in the Arqueo sheet when there are no collections', 
         ->and(array_keys($sheet?->getMergeCells() ?? []))->toContain('A7:E7');
 
     $workbook->disconnectWorksheets();
+});
+
+it('lists all payment methods and omits cancelled collections from delivery blocks', function () {
+    $scenario = collectionReportScenario();
+
+    CollectionEvent::factory()->cancelled()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'invoice_id' => $scenario['invoice']->id,
+        'seller_user_id' => $scenario['seller']->id,
+        'amount' => 999,
+        'currency' => 'BOB',
+        'payment_method' => PaymentMethod::Cash,
+        'collected_on' => now()->toDateString(),
+        'number' => 7,
+        'number_code' => 'RP-000000007',
+    ]);
+
+    $events = app(CollectionQuery::class)->filtered($scenario['supervisor'], collectionReportFilters([
+        'status' => [CollectionStatus::Accepted->value, CollectionStatus::Cancelled->value],
+    ]))->get();
+
+    $data = CollectionReportData::fromEvents($events);
+    $blocks = $data->deliveryBlocks();
+    $accepted = $blocks->first(fn (array $block): bool => $block['seller'] === $scenario['seller']->name
+        && $block['status'] === CollectionStatus::Accepted->value);
+
+    expect($blocks->pluck('status')->all())->not->toContain(CollectionStatus::Cancelled->value)
+        ->and($accepted['methods'])->toHaveCount(5)
+        ->and(collect($accepted['methods'])->firstWhere('method', PaymentMethod::Cash->value)['total'])->toBe(100.0)
+        ->and($data->rows->pluck('status_value')->all())->toContain(CollectionStatus::Cancelled->value);
 });

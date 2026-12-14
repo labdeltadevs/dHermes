@@ -416,7 +416,7 @@
                         <td class="mono">{{ $row['voucher'] !== '' ? $row['voucher'] : '—' }}</td>
                         <td class="muted">{{ $row['created_at'] }}</td>
                         <td class="num amt">{{ number_format($row['amount'], 2, ',', '.') }}</td>
-                        <td><span class="badge {{ $badgeClass($row['status']) }}">{{ $row['status'] }}</span></td>
+                        <td class="invoices">{{ $row['status'] }}</td>
                     </tr>
                 @endforeach
             </tbody>

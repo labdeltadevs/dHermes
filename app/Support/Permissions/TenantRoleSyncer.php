@@ -60,11 +60,13 @@ final class TenantRoleSyncer
 
                 if (! $membership->active) {
                     $user->syncRoles([]);
+                    $this->revokeAdditionalPermissions($user, $membership->role);
 
                     return;
                 }
 
                 $user->syncRoles([$membership->role->value]);
+                $this->syncAdditionalPermissions($user, $membership);
             });
         } finally {
             $this->forgetRelations($user);
@@ -80,12 +82,44 @@ final class TenantRoleSyncer
         }
 
         try {
-            $this->withTeam($membership->tenant_id, function () use ($user): void {
+            $this->withTeam($membership->tenant_id, function () use ($user, $membership): void {
                 $this->forgetRelations($user);
                 $user->syncRoles([]);
+                $this->revokeAdditionalPermissions($user, $membership->role);
             });
         } finally {
             $this->forgetRelations($user);
+        }
+    }
+
+    /**
+     * Grant or revoke additional permissions based on the membership's role.
+     */
+    private function syncAdditionalPermissions(User $user, TenantUser $membership): void
+    {
+        $additionalPermissions = $membership->role->additionalPermissions();
+
+        foreach (PermissionEnum::cases() as $permission) {
+            $hasPermission = in_array($permission, $additionalPermissions, true);
+
+            if ($hasPermission) {
+                // Permission is allowed for this role; keep if already granted, otherwise do nothing.
+                // We don't auto-grant; the admin must explicitly toggle it.
+                continue;
+            }
+
+            // Permission is no longer an additional permission for this role; revoke it.
+            $user->revokePermissionTo($permission->value);
+        }
+    }
+
+    /**
+     * Revoke all additional permissions for the given role.
+     */
+    private function revokeAdditionalPermissions(User $user, TenantRole $role): void
+    {
+        foreach ($role->additionalPermissions() as $permission) {
+            $user->revokePermissionTo($permission->value);
         }
     }
 

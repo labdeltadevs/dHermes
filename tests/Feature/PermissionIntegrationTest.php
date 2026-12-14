@@ -5,20 +5,10 @@ use App\Enums\TenantRole;
 use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Models\User;
-use App\Support\Permissions\TenantRoleSyncer;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Models\Permission as PermissionModel;
 use Spatie\Permission\Models\Role;
-
-function allowsInTenant(User $user, Tenant $tenant, Permission $permission): bool
-{
-    return app(TenantRoleSyncer::class)->withTeam($tenant->id, function () use ($user, $permission): bool {
-        $user->unsetRelation('roles')->unsetRelation('permissions');
-
-        return $user->can($permission->value);
-    });
-}
 
 function membershipOf(User $user, Tenant $tenant): TenantUser
 {
