@@ -59,7 +59,8 @@ final class RegisterFlashCollection
                 'string',
                 'max:64',
                 Rule::unique('collection_events', 'voucher_code')
-                    ->where(fn ($query) => $query->where('tenant_id', $tenantId)),
+                    ->where(fn ($query) => $query->where('tenant_id', $tenantId)
+                        ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
         ])->validate();

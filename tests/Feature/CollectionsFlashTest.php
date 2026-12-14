@@ -1,7 +1,9 @@
 <?php
 
 use App\Actions\Collection\AcceptCollection;
+use App\Actions\Collection\CancelCollection;
 use App\Actions\Collection\RegisterFlashCollection;
+use App\Actions\Collection\RejectCollection;
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
 use App\Enums\TenantRole;
@@ -500,4 +502,81 @@ it('lists and searches flash collections by their declared invoice and customer'
         ->assertSee('FAC-7777')
         ->set('search', 'CLI-777')
         ->assertSee('FAC-7777');
+});
+
+it('allows reusing a voucher code from a cancelled flash collection', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-REUSE-1']),
+    );
+
+    // Cancel the collection
+    app(CancelCollection::class)->handle($scenario['seller'], $event, 'Registrado por error');
+
+    // Should be able to reuse the voucher code
+    $newEvent = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-REUSE-1']),
+    );
+
+    expect($newEvent->voucher_code)->toBe('FLASH-REUSE-1')
+        ->and(CollectionEvent::query()->where('voucher_code', 'FLASH-REUSE-1')->count())->toBe(2);
+});
+
+it('allows reusing a voucher code from a rejected flash collection', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-REUSE-2']),
+    );
+
+    // Reject the collection (requires supervisor)
+    $supervisor = memberFor($scenario['tenant'], TenantRole::Supervisor);
+    $this->actingAs($supervisor);
+
+    app(RejectCollection::class)->handle($supervisor, $event, 'Datos inconsistentes');
+
+    $this->actingAs($scenario['seller']);
+
+    // Should be able to reuse the voucher code
+    $newEvent = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-REUSE-2']),
+    );
+
+    expect($newEvent->voucher_code)->toBe('FLASH-REUSE-2')
+        ->and(CollectionEvent::query()->where('voucher_code', 'FLASH-REUSE-2')->count())->toBe(2);
+});
+
+it('still rejects a voucher code from a pending or accepted flash collection', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-ACTIVE-1']),
+    );
+
+    expect(fn () => app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-ACTIVE-1']),
+    ))->toThrow(ValidationException::class);
+
+    // Also test with accepted collection
+    $supervisor = memberFor($scenario['tenant'], TenantRole::Supervisor);
+    $this->actingAs($supervisor);
+
+    app(AcceptCollection::class)->handle($supervisor, $event, '123456789', true);
+
+    $this->actingAs($scenario['seller']);
+
+    expect(fn () => app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-ACTIVE-1']),
+    ))->toThrow(ValidationException::class);
 });

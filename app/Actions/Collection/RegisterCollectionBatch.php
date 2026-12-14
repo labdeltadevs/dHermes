@@ -3,6 +3,7 @@
 namespace App\Actions\Collection;
 
 use App\Enums\CollectionKind;
+use App\Enums\CollectionStatus;
 use App\Models\CollectionEvent;
 use App\Models\Invoice;
 use App\Models\User;
@@ -223,6 +224,7 @@ final class RegisterCollectionBatch
      * Un comprobante físico puede cubrir a varios clientes: dentro del mismo
      * lote el código se comparte y cada cobro recibe un ítem distinto. Entre
      * operaciones distintas el código sigue siendo único por empresa.
+     * Los cobros en estado 'cancelled' o 'rejected' no bloquean el voucher.
      *
      * @param  array<string, array{payment_method?: mixed, voucher_code?: mixed, local_amount?: mixed, proof?: mixed, amount?: mixed, expected_total?: mixed}>  $paymentsByCustomer
      */
@@ -243,6 +245,7 @@ final class RegisterCollectionBatch
                 ->withoutGlobalScope('tenant')
                 ->where('tenant_id', $tenantId)
                 ->where('voucher_code', $voucherCode)
+                ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())
                 ->exists();
 
             if ($exists) {

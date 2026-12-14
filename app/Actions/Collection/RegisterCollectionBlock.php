@@ -66,7 +66,8 @@ final class RegisterCollectionBlock
                 Rule::unique('collection_events', 'voucher_code')
                     ->where(fn ($query) => $query
                         ->where('tenant_id', $tenantId)
-                        ->where('voucher_item', (int) ($data['voucher_item'] ?? 0))),
+                        ->where('voucher_item', (int) ($data['voucher_item'] ?? 0))
+                        ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
         ])->validate();

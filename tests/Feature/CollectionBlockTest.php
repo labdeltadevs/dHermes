@@ -1,9 +1,12 @@
 <?php
 
 use App\Actions\Cash\AddCashSessionItem;
+use App\Actions\Collection\AcceptCollection;
+use App\Actions\Collection\CancelCollection;
 use App\Actions\Collection\RegisterCollection;
 use App\Actions\Collection\RegisterCollectionBatch;
 use App\Actions\Collection\RegisterCollectionBlock;
+use App\Actions\Collection\RejectCollection;
 use App\Enums\CollectionKind;
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
@@ -856,4 +859,127 @@ it('adds a block to a cash session as a single item with the total amount', func
     expect($item->collection_event_id)->toBe($event->id)
         ->and((float) $item->amount)->toBe(1500.0)
         ->and((float) $session->fresh()->expected_amount)->toBe(1500.0);
+});
+
+it('allows reusing a voucher code from a cancelled block collection', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-REUSE-1', 'amount' => 1000]),
+    );
+
+    // Cancel the collection
+    app(CancelCollection::class)->handle($scenario['seller'], $event, 'Registrado por error');
+
+    // Create a new invoice to test reuse
+    $newInvoice = Invoice::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'customer_id' => $scenario['customer']->id,
+        'sales_rep_id' => $scenario['rep']->id,
+        'currency' => 'BOB',
+        'total' => 1000,
+        'balance' => 1000,
+    ]);
+
+    // Should be able to reuse the voucher code
+    $newEvent = app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$newInvoice->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-REUSE-1', 'amount' => 1000]),
+    );
+
+    expect($newEvent->voucher_code)->toBe('BLOCK-REUSE-1')
+        ->and(CollectionEvent::query()->where('voucher_code', 'BLOCK-REUSE-1')->count())->toBe(2);
+});
+
+it('allows reusing a voucher code from a rejected block collection', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-REUSE-2', 'amount' => 1000]),
+    );
+
+    // Reject the collection (requires supervisor)
+    $supervisor = memberFor($scenario['tenant'], TenantRole::Supervisor, salesRep: $scenario['rep']);
+    $this->actingAs($supervisor);
+
+    app(RejectCollection::class)->handle($supervisor, $event, 'Datos inconsistentes');
+
+    $this->actingAs($scenario['seller']);
+
+    // Create a new invoice to test reuse
+    $newInvoice = Invoice::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'customer_id' => $scenario['customer']->id,
+        'sales_rep_id' => $scenario['rep']->id,
+        'currency' => 'BOB',
+        'total' => 1000,
+        'balance' => 1000,
+    ]);
+
+    // Should be able to reuse the voucher code
+    $newEvent = app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$newInvoice->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-REUSE-2', 'amount' => 1000]),
+    );
+
+    expect($newEvent->voucher_code)->toBe('BLOCK-REUSE-2')
+        ->and(CollectionEvent::query()->where('voucher_code', 'BLOCK-REUSE-2')->count())->toBe(2);
+});
+
+it('still rejects a voucher code from a pending or accepted block collection', function () {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$scenario['invoiceA']->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-ACTIVE-1', 'amount' => 1000]),
+    );
+
+    // Create a new invoice to test rejection
+    $newInvoice = Invoice::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'customer_id' => $scenario['customer']->id,
+        'sales_rep_id' => $scenario['rep']->id,
+        'currency' => 'BOB',
+        'total' => 1000,
+        'balance' => 1000,
+    ]);
+
+    expect(fn () => app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$newInvoice->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-ACTIVE-1']),
+    ))->toThrow(ValidationException::class);
+
+    // Also test with accepted collection
+    $supervisor = memberFor($scenario['tenant'], TenantRole::Supervisor, salesRep: $scenario['rep']);
+    $this->actingAs($supervisor);
+
+    app(AcceptCollection::class)->handle($supervisor, $event, '123456789', true);
+
+    $this->actingAs($scenario['seller']);
+
+    $anotherInvoice = Invoice::factory()->create([
+        'tenant_id' => $scenario['tenant']->id,
+        'customer_id' => $scenario['customer']->id,
+        'sales_rep_id' => $scenario['rep']->id,
+        'currency' => 'BOB',
+        'total' => 1000,
+        'balance' => 1000,
+    ]);
+
+    expect(fn () => app(RegisterCollectionBlock::class)->handle(
+        $scenario['seller'],
+        [$anotherInvoice->id],
+        collectionBlockPayload(['payment_method' => PaymentMethod::Check->value, 'voucher_code' => 'BLOCK-ACTIVE-1']),
+    ))->toThrow(ValidationException::class);
 });
