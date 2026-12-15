@@ -17,8 +17,16 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
         $user = auth()->user();
         $membership = $user->currentMembership();
 
-        $isSeller = $membership?->role?->sells() ?? false;
-        $isSuperior = $membership?->role?->canApprove() ?? false;
+        $tenantId = $membership?->tenant_id;
+        $canApprove = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+        $canOperate = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CollectionsCreate);
+        $canManageTenant = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::UsersManage);
+        $canViewReports = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CollectionsView);
+        $canViewCashSessions = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CashSessionsView);
+        $canApproveCash = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CashSessionsApprove);
+
+        $isSeller = $canOperate && ! $canApprove;
+        $isSuperior = $canApprove;
 
         $today = now()->toDateString();
 
@@ -34,13 +42,17 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
         $ranking = $isSuperior ? app(CollectionQuery::class)->for($user)->whereDate('collected_on', $today)->where('status', CollectionStatus::Accepted)->select('seller_user_id')->selectRaw('count(*) as collections_count')->selectRaw('sum(amount) as total_amount')->groupBy('seller_user_id')->with('seller:id,name')->orderByDesc('total_amount')->limit(5)->get() : collect();
 
         return $this->view()->with([
+            'user' => $user,
             'membership' => $membership,
             'tenant' => $membership === null ? null : Tenant::find($membership->tenant_id),
-            'canApprove' => $isSuperior,
-            'canManageTenant' => $membership?->role?->canManageTenant() ?? false,
-            'canCreateFlash' => $user->can(Permission::CollectionsCreateFlash->value),
-            'canViewReports' => $user->can(Permission::CollectionsView->value),
-            'isSeller' => $isSeller && !$isSuperior,
+            'tenantId' => $tenantId,
+            'canApprove' => $canApprove,
+            'canManageTenant' => $canManageTenant,
+            'canCreateFlash' => $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CollectionsCreateFlash),
+            'canViewReports' => $canViewReports,
+            'canViewCashSessions' => $canViewCashSessions,
+            'canApproveCash' => $canApproveCash,
+            'isSeller' => $isSeller,
             'isSuperior' => $isSuperior,
             'today' => $today,
             'collectionSummary' => $collectionSummary,
@@ -160,6 +172,8 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
             ->map(fn(string $word): string => mb_strtoupper(mb_substr($word, 0, 1)))
             ->implode('');
 
+        $canCreate = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CollectionsCreate);
+
         $quickActions = array_values(
             array_filter([
                 $canCreateFlash
@@ -170,11 +184,11 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                         'primary' => true,
                     ]
                     : null,
-                $membership?->role->sells()
+                $canCreate
                     ? [
                         'label' => 'Cobro Regular',
                         'icon' =>
-                            'M12 8v8m-4-4h8M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z',
+                            'M12 8v8m-4-4h8M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1-1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z',
                         'route' => route('collections.create'),
                         'primary' => false,
                     ]
@@ -208,51 +222,59 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
 
 
 
-    {{-- ============================================================================
-        Contexto + accesos directos
-    ============================================================================ --}}
     <section aria-label="Empresa y accesos directos"
-        class="grid gap-4 rounded-3xl border border-line bg-surface p-4 shadow-card sm:p-5">
+        class="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-card sm:rounded-3xl sm:px-5 lg:flex-row lg:items-center lg:justify-between">
 
-        {{-- Empresa · fecha --}}
-        <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+        {{-- Empresa + fecha --}}
+        <div class="flex min-w-0 items-center gap-3">
             <span
-                class="inline-grid min-w-0 max-w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-2 justify-self-start rounded-full border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-800">
-                <span class="size-1.5 rounded-full bg-brand-500"></span>
-                <span class="truncate">{{ $tenant?->name ?? 'Sin empresa activa' }}</span>
+                class="relative flex size-9 shrink-0 items-center justify-center rounded-xl border border-brand-200 bg-brand-50 text-xs font-bold text-brand-800">
+                {{ $tenant?->name ? mb_strtoupper(mb_substr(trim($tenant->name), 0, 2)) : '—' }}
+                <span @class([
+                    'absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-surface',
+                    'bg-emerald-500' => $tenant?->name,
+                    'bg-amber-400' => !$tenant?->name,
+                ])></span>
             </span>
 
-            <span class="inline-grid grid-cols-[auto_auto] items-center gap-1.5 text-xs font-medium text-muted">
-                <svg class="size-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                        d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Z" />
-                </svg>
-                {{ now()->format('d/m/Y') }}
-            </span>
+            <div class="min-w-0">
+                <h2 class="truncate text-sm font-semibold tracking-tight">
+                    {{ $tenant?->name ?? 'Sin empresa activa' }}
+                </h2>
+                <time datetime="{{ now()->toDateString() }}" class="block text-xs tabular-nums text-muted">
+                    {{ str(now()->translatedFormat('l, d M Y'))->ucfirst() }}
+                </time>
+            </div>
         </div>
 
-        {{-- Accesos directos: auto-fit, nunca desborda y se adapta a 1–4 botones --}}
-        <div class="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2">
-            @foreach ($quickActions as $action)
-                <a href="{{ $action['route'] }}" wire:navigate wire:key="quick-{{ $action['label'] }}"
-                    class="btn {{ $action['primary'] ? 'btn-primary' : 'btn-outline' }} min-w-0 w-full">
-                    <span class="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 text-left">
-                        <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        {{-- Botones --}}
+        @if (count($quickActions) > 0)
+            <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center lg:shrink-0 lg:justify-end">
+                @foreach ($quickActions as $action)
+                    <a href="{{ $action['route'] }}" wire:navigate wire:key="quick-{{ $action['label'] }}"
+                        @class([
+                            'btn group min-w-0 justify-center gap-2 transition-transform active:scale-[0.98]',
+                            'btn-primary' => $action['primary'],
+                            'btn-outline' => !$action['primary'],
+                            'col-span-2 sm:col-span-1' =>
+                                count($quickActions) % 2 === 1 && $loop->first,
+                        ])>
+                        <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                            aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
                                 d="{{ $action['icon'] }}" />
                         </svg>
                         <span class="truncate">{{ $action['label'] }}</span>
-                        <svg class="size-4 opacity-60" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                            aria-hidden="true">
+                        <svg class="hidden size-3.5 shrink-0 opacity-60 transition-transform duration-200 group-hover:translate-x-0.5 sm:block"
+                            fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                                d="M5 12h14m-6-6 6 6-6 6" />
+                                d="M5 12h14m-5-5 5 5-5 5" />
                         </svg>
-                    </span>
-                </a>
-            @endforeach
-        </div>
+                    </a>
+                @endforeach
+            </div>
+        @endif
     </section>
-
 
 
     {{-- ============================================================================

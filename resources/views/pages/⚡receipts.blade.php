@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\Receipt;
 use App\Models\SalesRep;
@@ -51,14 +52,17 @@ new #[Layout('layouts.app')] #[Title('Cobros')] class extends Component
 
         abort_if($membership === null, 403);
 
+        $tenantId = $membership->tenant_id;
+        $isApprover = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+        $isSeller = $membership->role === TenantRole::Seller;
+
         $filters = $this->filters();
         $query = app(ReceiptQuery::class)->filtered($user, $filters);
-        $isSeller = $membership->role === TenantRole::Seller;
 
         return $this->view()->with([
             'receipts' => $query->paginate(25)->onEachSide(1)->withQueryString(),
             'summary' => app(ReceiptQuery::class)->summaryByCurrency($user, $filters),
-            'salesReps' => $membership->role->canApprove()
+            'salesReps' => $isApprover
                 ? SalesRep::query()->where('active', true)->orderBy('name')->get(['id', 'name', 'slpcode'])
                 : collect(),
             'isSeller' => $isSeller,

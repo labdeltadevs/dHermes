@@ -41,6 +41,8 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
 
     public bool $active = true;
 
+    public bool $requiresDeliveryNote = false;
+
     public string $adminName = '';
 
     public string $adminEmail = '';
@@ -80,6 +82,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
         $this->timezone = $tenant->timezone;
         $this->localCurrency = $tenant->local_currency;
         $this->active = $tenant->active;
+        $this->requiresDeliveryNote = (bool) $tenant->requires_delivery_note;
         $this->showForm = true;
         $this->resetValidation();
     }
@@ -169,6 +172,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             'timezone' => ['required', 'string', Rule::in(DateTimeZone::listIdentifiers())],
             'localCurrency' => ['required', 'string', 'size:3', 'regex:/^[A-Z]{3}$/'],
             'active' => ['boolean'],
+            'requiresDeliveryNote' => ['boolean'],
             'adminName' => [Rule::requiredIf($existingAdmin === null), 'nullable', 'string', 'max:255'],
             'adminEmail' => ['required', 'string', 'email', 'max:255'],
             'adminPassword' => [Rule::requiredIf($existingAdmin === null), 'nullable', 'string', Password::defaults()],
@@ -188,6 +192,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
                 'timezone' => $this->timezone,
                 'local_currency' => $this->localCurrency,
                 'active' => $this->active,
+                'requires_delivery_note' => $this->requiresDeliveryNote,
             ]);
 
             $admin =
@@ -240,6 +245,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             'timezone' => ['required', 'string', Rule::in(DateTimeZone::listIdentifiers())],
             'localCurrency' => ['required', 'string', 'size:3', 'regex:/^[A-Z]{3}$/'],
             'active' => ['boolean'],
+            'requiresDeliveryNote' => ['boolean'],
         ]);
 
         $tenant->update([
@@ -248,6 +254,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             'timezone' => $this->timezone,
             'local_currency' => $this->localCurrency,
             'active' => $this->active,
+            'requires_delivery_note' => $this->requiresDeliveryNote,
         ]);
 
         app(AuditLogger::class)->record(
@@ -262,6 +269,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
                 'timezone' => $tenant->timezone,
                 'local_currency' => $tenant->local_currency,
                 'active' => $tenant->active,
+                'requires_delivery_note' => $tenant->requires_delivery_note,
             ],
             auth()->user(),
         );
@@ -279,11 +287,12 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
 
     private function resetForm(): void
     {
-        $this->reset('showForm', 'editingTenantId', 'code', 'name', 'taxId', 'timezone', 'localCurrency', 'active', 'adminName', 'adminEmail', 'adminPassword');
+        $this->reset('showForm', 'editingTenantId', 'code', 'name', 'taxId', 'timezone', 'localCurrency', 'active', 'requiresDeliveryNote', 'adminName', 'adminEmail', 'adminPassword');
 
         $this->timezone = 'America/La_Paz';
         $this->localCurrency = 'BOB';
         $this->active = true;
+        $this->requiresDeliveryNote = false;
         $this->resetValidation();
     }
 };

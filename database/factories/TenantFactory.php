@@ -18,6 +18,8 @@ class TenantFactory extends Factory
             'tax_id' => fake()->numerify('#########'),
             'timezone' => 'America/La_Paz',
             'local_currency' => 'BOB',
+            'auto_accept_collections' => false,
+            'requires_delivery_note' => false,
             'active' => true,
         ];
     }

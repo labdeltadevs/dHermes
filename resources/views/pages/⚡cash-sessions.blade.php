@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\CashSessionStatus;
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\CashSession;
 use App\Models\TenantUser;
@@ -101,12 +102,13 @@ new #[Layout('layouts.app')] #[Title('Arqueos')] class extends Component
 
         abort_if($membership === null, 403);
 
+        $tenantId = $membership->tenant_id;
         $tenant = $membership->tenant;
         $filters = $this->filters();
         $query = app(CashSessionQuery::class);
 
-        $canSell = $membership->role->sells();
-        $canApprove = $membership->role->canApprove();
+        $canSell = $user->hasPermissionInTenant($tenantId, Permission::CashSessionsOperate);
+        $canApprove = $user->hasPermissionInTenant($tenantId, Permission::CashSessionsApprove);
 
         $sellers = $canApprove
             ? TenantUser::query()

@@ -38,6 +38,8 @@ Esta versión no envía cobros al ERP. El administrador revisa cada cobro inform
 | `invoices` | `OINV` | Complemento externo |
 | `receipts` | `ORCT` | Complemento externo |
 | `receipt_applications` | `RCT2` (`InvType = '13'`) | Complemento externo |
+| `delivery_notes` | `ODLN` | Complemento externo |
+| `delivery_note_invoices` | `INV1` (líneas de factura que referencian la entrega) | Complemento externo |
 | `collection_events` | Operación dHermes | Aplicación |
 | `collection_event_invoices` | Operación dHermes | Aplicación |
 | `cash_sessions` | Operación dHermes | Aplicación |
@@ -152,6 +154,34 @@ Restricción única `(tenant_id, cardcode)`. `collector_user_id` define qué usu
 Restricción única `(tenant_id, docentry)`. Una factura está abierta para cobranza cuando `cancelled = false` y `balance > 0`.
 
 **Índice parcial (PostgreSQL):** `(tenant_id, due_date) WHERE cancelled = false AND balance > 0`.
+
+### 4.6.1 `delivery_notes`
+
+Catálogo de notas de remisión (entregas) del ERP. La aplicación solo lo lee para sugerir números válidos al registrar un cobro; la nota efectivamente cobrada se guarda aparte en `invoice_delivery_notes` (cobro regular) o en `collection_events.delivery_note_number` (flash).
+
+| Columna | Tipo | NULL | Default |
+|---|---|---|---|
+| `tenant_id` | `UUID` FK `tenants` | No | — |
+| `docentry` | `VARCHAR` | No | — | `ODLN.DocEntry` |
+| `number` | `VARCHAR(32)` | No | — | `ODLN.DocNum` como texto; se conservan los ceros a la izquierda |
+| `customer_id` | `UUID` FK `customers` | Sí | — | Resuelto desde `ODLN.CardCode` |
+| `doc_date` | `DATE` | Sí | — | `ODLN.DocDate` |
+| `cancelled` | `BOOLEAN` | No | `false` |
+| `synced_at` | `TIMESTAMPTZ` | Sí | — |
+
+Restricción única `(tenant_id, docentry)`. El `number` **no** es único por empresa (puede repetirse entre series): la clave externa es `docentry`. Índices por `(tenant_id, number)` y `(tenant_id, customer_id, number)`. Las notas válidas en el flujo de cobro contienen solo dígitos (1–32).
+
+### 4.6.2 `delivery_note_invoices`
+
+Vínculo entre cada entrega del catálogo y las facturas que la referencian en SAP (`INV1.BaseEntry = ODLN.DocEntry` con `INV1.BaseType = 15`). Solo se usa para priorizar, en las sugerencias del cobro, las notas vinculadas a la factura seleccionada.
+
+| Columna | Tipo | NULL | Default |
+|---|---|---|---|
+| `tenant_id` | `UUID` FK `tenants` | No | — |
+| `delivery_note_id` | `UUID` FK `delivery_notes` | No | — |
+| `invoice_id` | `UUID` FK `invoices` | No | — |
+
+Restricción única `(tenant_id, delivery_note_id, invoice_id)` y FK compuestas a `delivery_notes` e `invoices`.
 
 ### 4.7 `receipts`
 
@@ -377,15 +407,16 @@ Avisos internos de la campanita (canal `database`, sin correo). Cada notificaci�
 El complemento debe:
 
 1. Ejecutar cada importación dentro de una transacción y fijar el tenant explícitamente. No depende de `search_path` ni de RLS.
-2. Hacer upsert de `sales_reps`, `customers`, `invoices`, `receipts` y `receipt_applications` usando las claves únicas indicadas.
-3. Resolver `tenant_id`, `customer_id`, `invoice_id` y `receipt_id` internos antes de insertar; no escribir UUID ajenos ni cruzar empresas.
-4. Conservar `cardcode`, `docentry`, `slpcode`, `docnum`, `invoiceid`, `instid` como texto/originales. No crear una segunda clave externa.
+2. Hacer upsert de `sales_reps`, `customers`, `invoices`, `receipts`, `receipt_applications`, `delivery_notes` y `delivery_note_invoices` usando las claves únicas indicadas.
+3. Resolver `tenant_id`, `customer_id`, `invoice_id`, `receipt_id` y `delivery_note_id` internos antes de insertar; no escribir UUID ajenos ni cruzar empresas.
+4. Conservar `cardcode`, `docentry`, `slpcode`, `docnum`, `invoiceid`, `instid` como texto/originales. No crear una segunda clave externa. En `delivery_notes.number` se conserva el `DocNum` de `ODLN` como texto, incluidos los ceros a la izquierda.
 5. Importar de `OINV` solo facturas y de `RCT2` solo aplicaciones con `InvType = '13'`.
-6. Tratar facturas y cobros cancelados con `cancelled = true`; no borrar filas.
+6. Tratar facturas, cobros y notas de remisión cancelados con `cancelled = true`; no borrar filas.
 7. Actualizar `total`, `paid`, `balance`, `status`, `num_at_card` y `synced_at` en cada sincronización. `num_at_card` se copia desde `OINV.NumAtCard`; si viene vacío se conserva en `NULL` y la app muestra `number`.
 8. Registrar incidencias de referencias inexistentes fuera de las tablas de dominio o en el log del complemento; no inventar clientes ni facturas.
+9. Cargar `delivery_notes` desde `ODLN` (`DocEntry`, `DocNum` como `number`, `CardCode` resuelto a `customer_id`, `DocDate`, estado cancelada si SAP lo reporta) y `delivery_note_invoices` desde las líneas `INV1` que referencian la entrega (`BaseType = 15`), resolviendo `delivery_note_id` e `invoice_id` internos.
 
-**Reglas de unión:** `OINV.CardCode = OCRD.CardCode`, `ORCT.CardCode = OCRD.CardCode`, `RCT2.DocNum = ORCT.DocEntry`, `RCT2.DocEntry = OINV.DocEntry` y `RCT2.InvType = '13'`.
+**Reglas de unión:** `OINV.CardCode = OCRD.CardCode`, `ORCT.CardCode = OCRD.CardCode`, `RCT2.DocNum = ORCT.DocEntry`, `RCT2.DocEntry = OINV.DocEntry`, `RCT2.InvType = '13'`, `ODLN.CardCode = OCRD.CardCode`, `INV1.BaseEntry = ODLN.DocEntry` con `INV1.BaseType = 15` e `INV1.DocEntry = OINV.DocEntry`.
 
 ## 6. Seguridad y autorización
 

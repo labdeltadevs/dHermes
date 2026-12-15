@@ -2,8 +2,10 @@
 
 namespace App\Queries;
 
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\Invoice;
+use App\Models\TenantUser;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -26,22 +28,49 @@ final class SellerPortfolioQuery
             ->where('cancelled', false)
             ->where('balance', '>', 0);
 
+        $tenantId = $membership->tenant_id;
+        $canViewAll = $user->hasPermissionInTenant($tenantId, Permission::PortfolioViewAll);
+        $canViewTeam = $user->hasPermissionInTenant($tenantId, Permission::PortfolioViewTeam);
+        $canApprove = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+
         if ($membership->role === TenantRole::Seller) {
             abort_if($membership->sales_rep_id === null, 403);
 
-            $query->where('sales_rep_id', $membership->sales_rep_id);
+            if ($canViewTeam) {
+                $teamUserIds = $this->getTeamUserIds($tenantId, $membership->sales_rep_id);
+                $query->whereHas('customer', fn (Builder $customer): Builder => $customer
+                    ->whereIn('collector_user_id', $teamUserIds));
+            } else {
+                $query->where('sales_rep_id', $membership->sales_rep_id);
+            }
         } elseif ($membership->role === TenantRole::Collector) {
-            if (! $user->canViewAllPortfolio($membership)) {
+            if (! $canViewAll) {
                 $query->whereHas('customer', fn (Builder $customer): Builder => $customer
                     ->where('collector_user_id', $user->id));
             }
-        } elseif (! $membership->role->canApprove()) {
+        } elseif (! $canApprove) {
             abort(403);
         }
 
         Gate::forUser($user)->authorize('viewAny', Invoice::class);
 
         return $query->with('customer:id,name,cardcode');
+    }
+
+    /**
+     * Obtiene los IDs de usuarios del equipo (cobradores/vendedores) bajo un vendedor.
+     *
+     * @return array<int, string>
+     */
+    private function getTeamUserIds(string $tenantId, string $salesRepId): array
+    {
+        return TenantUser::query()
+            ->where('tenant_id', $tenantId)
+            ->where('active', true)
+            ->where('sales_rep_id', $salesRepId)
+            ->whereIn('role', [TenantRole::Seller->value, TenantRole::Collector->value])
+            ->pluck('user_id')
+            ->all();
     }
 
     /**

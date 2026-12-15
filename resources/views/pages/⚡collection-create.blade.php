@@ -8,10 +8,12 @@ use App\Enums\InvoiceStatus;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\CollectionEventInvoice;
+use App\Models\ErpDeliveryNote;
 use App\Models\Invoice;
 use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Models\User;
+use App\Queries\DeliveryNoteCatalogQuery;
 use App\Queries\PendingCollectionQuery;
 use App\Queries\SellerPortfolioQuery;
 use App\Support\Collection\DeliveredBy;
@@ -52,6 +54,27 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
     public string $localAmount = '';
 
     public string $notes = '';
+
+    /**
+     * Notas de remisión por factura (clave = invoice_id).
+     *
+     * @var array<string, string>
+     */
+    public array $deliveryNotes = [];
+
+    /**
+     * Sugerencias del catálogo ERP por factura (clave = invoice_id).
+     *
+     * @var array<string, list<array{number: string, customer_name: string, cardcode: string, doc_date: string|null, linked: bool}>>
+     */
+    public array $deliveryNoteSuggestions = [];
+
+    /**
+     * Origen visual de la nota por factura: 'catalog' o 'manual'.
+     *
+     * @var array<string, string>
+     */
+    public array $deliveryNoteSources = [];
 
     public string $voucherCode = '';
 
@@ -134,6 +157,17 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $this->confirmed = false;
         $this->duplicateConfirmed = false;
         $this->showConfirmation = false;
+        $this->deliveryNoteSuggestions = [];
+        $this->deliveryNoteSources = [];
+        $this->deliveryNotes = [];
+
+        $existingNote = \App\Models\InvoiceDeliveryNote::query()->where('tenant_id', $user->currentTenantId())->where('invoice_id', $invoice->id)->first();
+
+        if ($existingNote !== null) {
+            $this->deliveryNotes[$invoice->id] = $existingNote->number;
+            $this->refreshDeliveryNoteLookup($invoice->id, $invoice);
+        }
+
         $this->resetValidation();
     }
 
@@ -200,7 +234,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
     public function changeInvoice(): void
     {
-        $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'sharedPaymentMethod', 'sharedVoucherCode', 'proof', 'payments', 'expectedTotals', 'confirmed', 'duplicateConfirmed', 'showConfirmation', 'invoiceSearch', 'invoiceLimit']);
+        $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'paymentMethod', 'deliveredById', 'collectedOn', 'kind', 'localAmount', 'notes', 'voucherCode', 'sharedPaymentMethod', 'sharedVoucherCode', 'proof', 'payments', 'expectedTotals', 'confirmed', 'duplicateConfirmed', 'showConfirmation', 'invoiceSearch', 'invoiceLimit', 'deliveryNotes', 'deliveryNoteSuggestions', 'deliveryNoteSources']);
         $this->resetValidation();
         Gate::authorize('viewAny', Invoice::class);
     }
@@ -214,6 +248,9 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             $this->reset(['invoiceId', 'selectedTotal', 'amount', 'currency', 'kind', 'localAmount', 'payments', 'expectedTotals', 'sharedPaymentMethod', 'sharedVoucherCode']);
             $this->confirmed = false;
             $this->showConfirmation = false;
+            $this->deliveryNotes = [];
+            $this->deliveryNoteSuggestions = [];
+            $this->deliveryNoteSources = [];
 
             return;
         }
@@ -222,6 +259,9 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         if ($invoices->isEmpty()) {
             $this->reset(['invoiceId', 'selectedInvoiceIds', 'selectedTotal', 'amount', 'currency', 'kind', 'localAmount', 'payments', 'expectedTotals', 'sharedPaymentMethod', 'sharedVoucherCode', 'showConfirmation']);
+            $this->deliveryNotes = [];
+            $this->deliveryNoteSuggestions = [];
+            $this->deliveryNoteSources = [];
 
             return;
         }
@@ -243,7 +283,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         ];
 
         /** @var \Illuminate\Support\Collection<string, \Illuminate\Support\Collection<int, Invoice>> $groups */
-        $groups = $invoices->groupBy(fn (Invoice $invoice): string => (string) $invoice->customer_id);
+        $groups = $invoices->groupBy(fn(Invoice $invoice): string => (string) $invoice->customer_id);
 
         $expectedTotals = [];
         $payments = [];
@@ -251,20 +291,13 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         foreach ($groups as $customerId => $group) {
             $customerId = (string) $customerId;
 
-            $expectedTotals[$customerId] = $group->reduce(
-                fn (string $carry, Invoice $invoice): string => bcadd($carry, (string) $invoice->balance, 6),
-                '0.000000',
-            );
+            $expectedTotals[$customerId] = $group->reduce(fn(string $carry, Invoice $invoice): string => bcadd($carry, (string) $invoice->balance, 6), '0.000000');
 
-            $payments[$customerId] = isset($this->payments[$customerId])
-                ? array_merge($defaultPayment, is_array($this->payments[$customerId]) ? $this->payments[$customerId] : [])
-                : $defaultPayment;
+            $payments[$customerId] = isset($this->payments[$customerId]) ? array_merge($defaultPayment, is_array($this->payments[$customerId]) ? $this->payments[$customerId] : []) : $defaultPayment;
         }
 
         if ($groups->count() > 1 && count($previousCustomerIds) <= 1) {
-            $seedCustomerId = count($previousCustomerIds) === 1
-                ? $previousCustomerIds[0]
-                : $invoices->firstWhere('id', $previousInvoiceId)?->customer_id;
+            $seedCustomerId = count($previousCustomerIds) === 1 ? $previousCustomerIds[0] : $invoices->firstWhere('id', $previousInvoiceId)?->customer_id;
 
             $singlePayment = [
                 'payment_method' => $this->paymentMethod !== '' ? $this->paymentMethod : PaymentMethod::Cash->value,
@@ -273,10 +306,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 'proof' => $this->proof,
             ];
 
-            $singlePaymentHasData = $singlePayment['payment_method'] !== PaymentMethod::Cash->value
-                || $singlePayment['voucher_code'] !== ''
-                || $singlePayment['local_amount'] !== ''
-                || $singlePayment['proof'] !== null;
+            $singlePaymentHasData = $singlePayment['payment_method'] !== PaymentMethod::Cash->value || $singlePayment['voucher_code'] !== '' || $singlePayment['local_amount'] !== '' || $singlePayment['proof'] !== null;
 
             if ($singlePaymentHasData && is_string($seedCustomerId) && isset($payments[$seedCustomerId])) {
                 $payments[$seedCustomerId] = $singlePayment;
@@ -300,9 +330,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 $this->paymentMethod = (string) ($remainingPayment['payment_method'] ?? PaymentMethod::Cash->value);
                 $this->voucherCode = (string) ($remainingPayment['voucher_code'] ?? '');
                 $this->localAmount = (string) ($remainingPayment['local_amount'] ?? '');
-                $this->proof = ($remainingPayment['proof'] ?? null) instanceof TemporaryUploadedFile
-                    ? $remainingPayment['proof']
-                    : null;
+                $this->proof = ($remainingPayment['proof'] ?? null) instanceof TemporaryUploadedFile ? $remainingPayment['proof'] : null;
             }
 
             $this->sharedPaymentMethod = '';
@@ -325,6 +353,27 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
             if ($this->sharedVoucherCode !== '') {
                 $this->payments[$paymentCustomerId]['voucher_code'] = $this->sharedVoucherCode;
+            }
+        }
+
+        // Pre-poblar notas de remisión desde invoice_delivery_notes (solo claves vacías)
+        $existingNotes = \App\Models\InvoiceDeliveryNote::query()
+            ->where('tenant_id', auth()->user()->currentTenantId())
+            ->whereIn('invoice_id', $this->selectedInvoiceIds)
+            ->get()
+            ->keyBy('invoice_id');
+
+        $this->deliveryNotes = array_filter($this->deliveryNotes, fn($invoiceId): bool => in_array((string) $invoiceId, $this->selectedInvoiceIds, true), ARRAY_FILTER_USE_KEY);
+        $this->deliveryNoteSuggestions = array_filter($this->deliveryNoteSuggestions, fn($invoiceId): bool => in_array((string) $invoiceId, $this->selectedInvoiceIds, true), ARRAY_FILTER_USE_KEY);
+        $this->deliveryNoteSources = array_filter($this->deliveryNoteSources, fn($invoiceId): bool => in_array((string) $invoiceId, $this->selectedInvoiceIds, true), ARRAY_FILTER_USE_KEY);
+
+        foreach ($this->selectedInvoiceIds as $invoiceId) {
+            if (!isset($this->deliveryNotes[$invoiceId]) || $this->deliveryNotes[$invoiceId] === '') {
+                $this->deliveryNotes[$invoiceId] = $existingNotes->get($invoiceId)?->number ?? '';
+            }
+
+            if (($this->deliveryNotes[$invoiceId] ?? '') !== '') {
+                $this->refreshDeliveryNoteLookup($invoiceId, $invoices->firstWhere('id', $invoiceId));
             }
         }
 
@@ -374,6 +423,78 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         foreach (array_keys($this->payments) as $customerId) {
             $this->payments[(string) $customerId]['voucher_code'] = $value;
         }
+    }
+
+    /**
+     * Al escribir una nota de remisión busca coincidencias en el catálogo ERP
+     * de la empresa para la factura indicada.
+     */
+    public function updated(string $propertyName, mixed $value): void
+    {
+        if ($propertyName === 'deliveryNotes' && is_array($value)) {
+            foreach (array_keys($value) as $invoiceId) {
+                $this->refreshDeliveryNoteLookup((string) $invoiceId);
+            }
+
+            return;
+        }
+
+        if (str_starts_with($propertyName, 'deliveryNotes.')) {
+            $this->refreshDeliveryNoteLookup(substr($propertyName, strlen('deliveryNotes.')));
+        }
+    }
+
+    /**
+     * Completa la nota con una sugerencia elegida del catálogo ERP.
+     */
+    public function pickDeliveryNoteSuggestion(string $invoiceId, string $number): void
+    {
+        $this->deliveryNotes[$invoiceId] = $number;
+        $this->deliveryNoteSuggestions[$invoiceId] = [];
+        $this->deliveryNoteSources[$invoiceId] = 'catalog';
+    }
+
+    /**
+     * @param  Invoice|null  $invoice  Factura ya resuelta por el llamador (opcional)
+     */
+    private function refreshDeliveryNoteLookup(string $invoiceId, ?Invoice $invoice = null): void
+    {
+        $value = trim((string) ($this->deliveryNotes[$invoiceId] ?? ''));
+
+        if ($value === '') {
+            $this->deliveryNoteSuggestions[$invoiceId] = [];
+            $this->deliveryNoteSources[$invoiceId] = '';
+
+            return;
+        }
+
+        $user = auth()->user();
+        $tenantId = $user?->currentTenantId();
+
+        if ($tenantId === null || $tenantId === '') {
+            return;
+        }
+
+        $invoice ??= $this->selectedInvoices()->firstWhere('id', $invoiceId);
+        $catalog = app(DeliveryNoteCatalogQuery::class);
+        $customerIds = $invoice instanceof Invoice ? [(string) $invoice->customer_id] : [];
+        $linkedIds = $catalog->linkedDeliveryNoteIds((string) $tenantId, $invoiceId);
+
+        $this->deliveryNoteSuggestions[$invoiceId] = $catalog
+            ->searchForInvoice((string) $tenantId, $value, $invoice instanceof Invoice ? $invoice : null)
+            ->map(
+                fn(ErpDeliveryNote $note): array => [
+                    'number' => $note->number,
+                    'customer_name' => $note->customer?->name ?? '',
+                    'cardcode' => $note->customer?->cardcode ?? '',
+                    'doc_date' => $note->doc_date?->format('d/m/Y'),
+                    'linked' => in_array($note->id, $linkedIds, true),
+                ],
+            )
+            ->values()
+            ->all();
+
+        $this->deliveryNoteSources[$invoiceId] = $catalog->findExact((string) $tenantId, $value, $customerIds) !== null ? 'catalog' : 'manual';
     }
 
     /**
@@ -499,7 +620,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $selectedInvoices = $this->selectedInvoices();
 
         /** @var \Illuminate\Support\Collection<string, \Illuminate\Support\Collection<int, Invoice>> $groups */
-        $groups = $selectedInvoices->groupBy(fn (Invoice $invoice): string => (string) $invoice->customer_id);
+        $groups = $selectedInvoices->groupBy(fn(Invoice $invoice): string => (string) $invoice->customer_id);
         $isMultipleCustomers = $groups->count() > 1;
         $isBlock = count($this->selectedInvoiceIds) > 1;
 
@@ -543,10 +664,15 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             $messages['duplicateConfirmed.accepted'] = 'Debes confirmar que entiendes el posible cobro duplicado.';
         }
 
+        // Validación de notas de remisión
+        $rules['deliveryNotes'] = ['nullable', 'array'];
+        $rules['deliveryNotes.*'] = ['nullable', 'regex:/^\d{1,32}$/'];
+        $messages['deliveryNotes.*.regex'] = 'La nota de remisión solo admite dígitos (1-32).';
+
         $this->validate($rules, $messages);
 
         if ($isMultipleCustomers) {
-            $this->assertBatchPayments($groups->keys()->map(fn ($customerId): string => (string) $customerId)->all());
+            $this->assertBatchPayments($groups->keys()->map(fn($customerId): string => (string) $customerId)->all());
 
             if ($this->getErrorBag()->isNotEmpty()) {
                 return;
@@ -566,10 +692,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 $customerId = (string) $customerId;
                 $payment = is_array($this->payments[$customerId] ?? null) ? $this->payments[$customerId] : [];
                 $capturedTotal = $this->expectedTotals[$customerId] ?? null;
-                $groupTotal = $group->reduce(
-                    fn (string $carry, Invoice $groupInvoice): string => bcadd($carry, (string) $groupInvoice->balance, 6),
-                    '0.000000',
-                );
+                $groupTotal = $group->reduce(fn(string $carry, Invoice $groupInvoice): string => bcadd($carry, (string) $groupInvoice->balance, 6), '0.000000');
 
                 $method = PaymentMethod::tryFrom((string) ($payment['payment_method'] ?? PaymentMethod::Cash->value));
                 $voucherCode = trim((string) ($payment['voucher_code'] ?? ''));
@@ -578,9 +701,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 $paymentsByCustomer[$customerId] = [
                     'payment_method' => $method?->value ?? PaymentMethod::Cash->value,
                     'voucher_code' => $voucherApplies && $voucherCode !== '' ? $voucherCode : null,
-                    'local_amount' => isset($payment['local_amount']) && $payment['local_amount'] !== ''
-                        ? $payment['local_amount']
-                        : null,
+                    'local_amount' => isset($payment['local_amount']) && $payment['local_amount'] !== '' ? $payment['local_amount'] : null,
                     'proof' => $payment['proof'] ?? null,
                     'amount' => $capturedTotal !== null && $capturedTotal !== '' ? $capturedTotal : $groupTotal,
                     'expected_total' => $capturedTotal !== null && $capturedTotal !== '' ? $capturedTotal : $groupTotal,
@@ -592,6 +713,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 'delivered_by_user_id' => $this->deliveredById,
                 'collected_on' => $this->collectedOn,
                 'notes' => $this->notes === '' ? null : $this->notes,
+                'delivery_notes' => $this->deliveryNotes,
             ]);
 
             $collectionCount = count($events);
@@ -602,16 +724,13 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                 return;
             }
 
-            session()->flash('status', $collectionCount === 1
-                ? 'Cobro registrado correctamente.'
-                : "{$collectionCount} cobros registrados correctamente.");
+            session()->flash('status', $collectionCount === 1 ? 'Cobro registrado correctamente.' : "{$collectionCount} cobros registrados correctamente.");
             $this->redirectRoute('collections.index');
 
             return;
         }
 
-        $singleMethodRequiresVoucher = $this->paymentMethod !== PaymentMethod::Cash->value
-            && $this->paymentMethod !== PaymentMethod::Qr->value;
+        $singleMethodRequiresVoucher = $this->paymentMethod !== PaymentMethod::Cash->value && $this->paymentMethod !== PaymentMethod::Qr->value;
 
         $basePayload = [
             'currency' => $this->currency,
@@ -622,6 +741,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
             'notes' => $this->notes === '' ? null : $this->notes,
             'voucher_code' => $singleMethodRequiresVoucher && $this->voucherCode !== '' ? $this->voucherCode : null,
             'proof' => $this->proof,
+            'delivery_notes' => $this->deliveryNotes,
         ];
 
         $collection = $isBlock ? app(RegisterCollectionBlock::class)->handle($user, $this->selectedInvoiceIds, [...$basePayload, 'expected_total' => $this->selectedTotal === '' ? null : $this->selectedTotal, 'kind' => CollectionKind::Full->value]) : app(RegisterCollection::class)->handle($user, $invoice, [...$basePayload, 'amount' => $this->amount, 'kind' => $this->kind]);
@@ -647,7 +767,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         foreach ($customerIds as $customerId) {
             $payment = $this->payments[$customerId] ?? null;
 
-            if (! is_array($payment)) {
+            if (!is_array($payment)) {
                 $this->addError('payments', 'Falta el pago de uno de los clientes seleccionados.');
 
                 continue;
@@ -662,7 +782,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         }
 
         foreach (array_keys($this->payments) as $paymentCustomerId) {
-            if (! in_array((string) $paymentCustomerId, $customerIds, true)) {
+            if (!in_array((string) $paymentCustomerId, $customerIds, true)) {
                 $this->addError('payments', 'Hay pagos para clientes que no están en la selección.');
             }
         }
@@ -688,7 +808,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         $isBlock = $selectedInvoices->count() > 1;
 
         $selectionGroups = $selectedInvoices
-            ->groupBy(fn (Invoice $selectedInvoice): string => (string) $selectedInvoice->customer_id)
+            ->groupBy(fn(Invoice $selectedInvoice): string => (string) $selectedInvoice->customer_id)
             ->map(function (\Illuminate\Support\Collection $groupInvoices, string $customerId): array {
                 $payment = $this->payments[$customerId] ?? [];
                 $method = PaymentMethod::tryFrom((string) ($payment['payment_method'] ?? ''));
@@ -699,10 +819,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                     'invoices' => $groupInvoices,
                     'currency' => $groupInvoices->first()?->currency,
                     'requires_voucher' => $method !== null && $method !== PaymentMethod::Cash && $method !== PaymentMethod::Qr,
-                    'total' => $groupInvoices->reduce(
-                        fn (string $carry, Invoice $groupInvoice): string => bcadd($carry, (string) $groupInvoice->balance, 6),
-                        '0.000000',
-                    ),
+                    'total' => $groupInvoices->reduce(fn(string $carry, Invoice $groupInvoice): string => bcadd($carry, (string) $groupInvoice->balance, 6), '0.000000'),
                 ];
             })
             ->values();
@@ -716,15 +833,10 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
         $tenantLocalCurrency = Tenant::query()->whereKey($membership->tenant_id)->value('local_currency');
 
-        $invoiceQuery = $canCreate
-            ? app(SellerPortfolioQuery::class)
-                ->filtered($user, ['search' => $this->invoiceSearch, 'sort' => 'due_asc'])
-            : null;
+        $invoiceQuery = $canCreate ? app(SellerPortfolioQuery::class)->filtered($user, ['search' => $this->invoiceSearch, 'sort' => 'due_asc']) : null;
 
         $invoiceTotal = $invoiceQuery?->count() ?? 0;
-        $invoices = $invoiceQuery !== null
-            ? $invoiceQuery->limit($this->invoiceLimit)->get()
-            : collect();
+        $invoices = $invoiceQuery !== null ? $invoiceQuery->limit($this->invoiceLimit)->get() : collect();
 
         $tenantId = (string) $membership->tenant_id;
         $pendingCollectionQuery = app(PendingCollectionQuery::class);
@@ -933,7 +1045,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 </p>
                                 <p class="shrink-0 text-xs tabular-nums text-muted">
                                     @if ($isMultipleCustomers)
-                                        {{ $customerCount }} clientes · {{ $selectionCount }} facturas · {{ $selectionCurrency }} {{ $money($blockTotal) }}
+                                        {{ $customerCount }} clientes · {{ $selectionCount }} facturas ·
+                                        {{ $selectionCurrency }} {{ $money($blockTotal) }}
                                     @else
                                         {{ $selectionCount }} · {{ $selectionCurrency }} {{ $money($blockTotal) }}
                                     @endif
@@ -1002,9 +1115,7 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                             @php
                                 $isSelected = in_array($option->id, $selectedInvoiceIds, true);
                                 $isBlocked =
-                                    !$isSelected &&
-                                    $hasSelection &&
-                                    $option->currency !== $selectionBase->currency;
+                                    !$isSelected && $hasSelection && $option->currency !== $selectionBase->currency;
                                 $isOverdue = (bool) $option->due_date?->isPast();
                                 $hasPendingCollection = ($visiblePendingAmounts[$option->id] ?? 0) > 0.000001;
                             @endphp
@@ -1041,7 +1152,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                                     <span class="mt-0.5 flex items-baseline justify-between gap-3">
                                         <span class="min-w-0 truncate text-[11px] text-muted">
-                                            {{ $option->displayNumber() }} · {{ $option->customer?->cardcode }} · Vence
+                                            {{ $option->displayNumber() }} · {{ $option->customer?->cardcode }} ·
+                                            Vence
                                             {{ $option->due_date?->format('d/m/Y') ?? '—' }}
                                         </span>
                                         <span class="shrink-0 text-[11px] text-muted">{{ $option->currency }}</span>
@@ -1086,8 +1198,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 <p class="text-xs text-muted">
                                     Mostrando {{ $invoices->count() }} de {{ $invoiceTotal }} facturas
                                 </p>
-                                <button type="button" wire:click="showMoreInvoices"
-                                    wire:loading.attr="disabled" wire:target="showMoreInvoices"
+                                <button type="button" wire:click="showMoreInvoices" wire:loading.attr="disabled"
+                                    wire:target="showMoreInvoices"
                                     class="btn btn-outline w-full justify-center disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto">
                                     <span wire:loading.remove wire:target="showMoreInvoices">Mostrar más</span>
                                     <span wire:loading wire:target="showMoreInvoices">Cargando…</span>
@@ -1106,7 +1218,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 @if ($isMultipleCustomers)
                                     {{ $selectionCount }} facturas · {{ $customerCount }} clientes seleccionados
                                 @else
-                                    {{ $selectionCount }} {{ $selectionCount === 1 ? 'factura seleccionada' : 'facturas seleccionadas' }}
+                                    {{ $selectionCount }}
+                                    {{ $selectionCount === 1 ? 'factura seleccionada' : 'facturas seleccionadas' }}
                                 @endif
                             </p>
                             <p class="text-sm font-semibold tabular-nums text-ink">
@@ -1137,7 +1250,9 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         <section class="card">
             <div class="flex items-start justify-between gap-3 p-4 sm:p-6">
                 <div class="min-w-0">
-                    <p class="stat-label">{{ $isMultipleCustomers ? 'Facturas seleccionadas' : ($isBlock ? 'Bloque seleccionado' : 'Factura seleccionada') }}</p>
+                    <p class="stat-label">
+                        {{ $isMultipleCustomers ? 'Facturas seleccionadas' : ($isBlock ? 'Bloque seleccionado' : 'Factura seleccionada') }}
+                    </p>
                     <h2 class="mt-1 truncate text-base font-semibold text-ink sm:text-lg">
                         @if ($isMultipleCustomers)
                             {{ $customerCount }} clientes
@@ -1147,11 +1262,13 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                     </h2>
                     <p class="mt-0.5 text-sm text-muted">
                         @if ($isMultipleCustomers)
-                            {{ $selectedInvoices->count() }} facturas · {{ $selectionCurrency }} {{ $money($blockTotal) }}
+                            {{ $selectedInvoices->count() }} facturas · {{ $selectionCurrency }}
+                            {{ $money($blockTotal) }}
                         @elseif ($isBlock)
                             {{ $invoice->customer?->cardcode }} · {{ $selectedInvoices->count() }} facturas
                         @else
-                            {{ $invoice->displayNumber() }} · {{ $invoice->docentry }} · {{ $invoice->customer?->cardcode }}
+                            {{ $invoice->displayNumber() }} · {{ $invoice->docentry }} ·
+                            {{ $invoice->customer?->cardcode }}
                         @endif
                     </p>
                 </div>
@@ -1170,7 +1287,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 <div class="flex items-baseline justify-between gap-3">
                                     <p class="min-w-0 truncate font-medium text-ink">
                                         {{ $group['customer']?->name }}
-                                        <span class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
+                                        <span
+                                            class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
                                     </p>
                                     <p class="shrink-0 font-medium tabular-nums text-ink">
                                         {{ $group['currency'] }} {{ $money($group['total']) }}
@@ -1191,7 +1309,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                                     {{ $selectedInvoice->due_date?->format('d/m/Y') ?? '—' }}</p>
                                             </div>
                                             <p class="shrink-0 font-medium tabular-nums text-ink">
-                                                {{ $selectedInvoice->currency }} {{ $money($selectedInvoice->balance) }}
+                                                {{ $selectedInvoice->currency }}
+                                                {{ $money($selectedInvoice->balance) }}
                                             </p>
                                         </li>
                                     @endforeach
@@ -1341,7 +1460,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
         <section class="card">
             <form wire:submit="save">
                 <div class="space-y-6 p-4 sm:p-6">
-                    <h2 class="text-base font-semibold text-ink">{{ $isMultipleCustomers ? 'Datos de los cobros' : 'Datos del cobro' }}</h2>
+                    <h2 class="text-base font-semibold text-ink">
+                        {{ $isMultipleCustomers ? 'Datos de los cobros' : 'Datos del cobro' }}</h2>
 
                     @if (!$isBlock || $isMultipleCustomers)
                         @error('invoices')
@@ -1350,105 +1470,94 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                     @endif
 
                     @if (!$isMultipleCustomers)
-                    {{-- Importe --}}
-                    <fieldset>
-                        <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Importe</legend>
+                        {{-- Importe --}}
+                        <fieldset>
+                            <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Importe
+                            </legend>
 
-                        <div class="grid gap-4 sm:grid-cols-2">
-                            @if ($isBlock)
-                                <div>
-                                    <label for="collection-block-total" class="label">Total del bloque</label>
-                                    <div class="relative">
-                                        <input id="collection-block-total" type="text"
-                                            value="{{ $money($blockTotal) }}" readonly
-                                            class="input bg-canvas pr-14 font-semibold tabular-nums">
-                                        <span
-                                            class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
-                                            {{ $currency }}
-                                        </span>
+                            <div class="grid gap-4 sm:grid-cols-2">
+                                @if ($isBlock)
+                                    <div>
+                                        <label for="collection-block-total" class="label">Total del bloque</label>
+                                        <div class="relative">
+                                            <input id="collection-block-total" type="text"
+                                                value="{{ $money($blockTotal) }}" readonly
+                                                class="input bg-canvas pr-14 font-semibold tabular-nums">
+                                            <span
+                                                class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
+                                                {{ $currency }}
+                                            </span>
+                                        </div>
+                                        @error('invoices')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
+                                        @error('currency')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
                                     </div>
-                                    @error('invoices')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                    @error('currency')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                </div>
-                            @else
-                                <div>
-                                    <label for="collection-amount" class="label">Monto</label>
-                                    <div class="relative">
-                                        <input id="collection-amount" type="number" step="0.000001" min="0"
-                                            inputmode="decimal" wire:model.live.debounce.500ms="amount" required
-                                            class="input pr-16 tabular-nums">
-                                        <span
-                                            class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
-                                            {{ $currency }}
-                                        </span>
+                                @else
+                                    <div>
+                                        <label for="collection-amount" class="label">Monto</label>
+                                        <div class="relative">
+                                            <input id="collection-amount" type="number" step="0.000001"
+                                                min="0" inputmode="decimal"
+                                                wire:model.live.debounce.500ms="amount" required
+                                                class="input pr-16 tabular-nums">
+                                            <span
+                                                class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
+                                                {{ $currency }}
+                                            </span>
+                                        </div>
+                                        @error('amount')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
+                                        @error('currency')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
                                     </div>
-                                    @error('amount')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                    @error('currency')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                </div>
 
-                                <div>
-                                    <label for="collection-kind" class="label">Tipo de cobro</label>
-                                    <select id="collection-kind" wire:model.live="kind" required class="select">
-                                        <option value="full">Total</option>
-                                        <option value="partial">Parcial</option>
-                                    </select>
-                                    @error('kind')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                </div>
-                            @endif
+                                    <div>
+                                        <label for="collection-kind" class="label">Tipo de cobro</label>
+                                        <select id="collection-kind" wire:model.live="kind" required class="select">
+                                            <option value="full">Total</option>
+                                            <option value="partial">Parcial</option>
+                                        </select>
+                                        @error('kind')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
+                                    </div>
+                                @endif
 
-                            @if (!$isBlock || $invoice->currency !== $tenantLocalCurrency)
-                                <div>
-                                    <label for="collection-local-amount" class="label">
-                                        {{ $isBlock ? 'Monto en moneda local del bloque' : 'Monto en moneda local' }}
-                                        <span class="font-normal text-muted">(opcional)</span>
-                                    </label>
-                                    <input id="collection-local-amount" type="number" step="0.000001"
-                                        min="0" inputmode="decimal" wire:model="localAmount"
-                                        class="input tabular-nums">
-                                    @error('local_amount')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                </div>
-                            @endif
-                        </div>
-
-                        @if (
-                            !$isBlock &&
-                                $kind === \App\Enums\CollectionKind::Partial->value &&
-                                $availableBalance !== null &&
-                                $remainingBalance !== null)
-                            <div class="mt-4 grid gap-2 rounded-xl bg-canvas px-4 py-3 text-sm sm:grid-cols-2"
-                                aria-live="polite">
-                                <p class="text-muted">
-                                    Saldo disponible:
-                                    <span class="font-semibold tabular-nums text-ink">{{ $currency }}
-                                        {{ $money($availableBalance) }}</span>
-                                </p>
-                                <p class="{{ $amountExceedsAvailable ? 'text-red-700' : 'text-muted' }}">
-                                    Saldo restante después de este cobro:
-                                    <span
-                                        class="font-semibold tabular-nums {{ $amountExceedsAvailable ? 'text-red-700' : 'text-ink' }}">{{ $currency }}
-                                        {{ $money($remainingBalance) }}</span>
-                                </p>
                             </div>
-                        @endif
-                    </fieldset>
+
+                            @if (
+                                !$isBlock &&
+                                    $kind === \App\Enums\CollectionKind::Partial->value &&
+                                    $availableBalance !== null &&
+                                    $remainingBalance !== null)
+                                <div class="mt-4 grid gap-2 rounded-xl bg-canvas px-4 py-3 text-sm sm:grid-cols-2"
+                                    aria-live="polite">
+                                    <p class="text-muted">
+                                        Saldo disponible:
+                                        <span class="font-semibold tabular-nums text-ink">{{ $currency }}
+                                            {{ $money($availableBalance) }}</span>
+                                    </p>
+                                    <p class="{{ $amountExceedsAvailable ? 'text-red-700' : 'text-muted' }}">
+                                        Saldo restante después de este cobro:
+                                        <span
+                                            class="font-semibold tabular-nums {{ $amountExceedsAvailable ? 'text-red-700' : 'text-ink' }}">{{ $currency }}
+                                            {{ $money($remainingBalance) }}</span>
+                                    </p>
+                                </div>
+                            @endif
+                        </fieldset>
                     @endif
 
                     @if ($isMultipleCustomers)
                         {{-- Pago por cliente --}}
                         <fieldset>
-                            <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Pago por cliente</legend>
+                            <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Pago por
+                                cliente</legend>
 
                             @error('payments')
                                 <p class="field-error mb-3">{{ $message }}</p>
@@ -1456,7 +1565,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                             <div class="mb-4 rounded-xl border border-brand-100 bg-brand-50/50 p-4">
                                 <label for="collection-shared-method" class="label">Método de pago</label>
-                                <select id="collection-shared-method" wire:model.live="sharedPaymentMethod" class="select">
+                                <select id="collection-shared-method" wire:model.live="sharedPaymentMethod"
+                                    class="select">
                                     @foreach (\App\Enums\PaymentMethod::cases() as $method)
                                         <option value="{{ $method->value }}">{{ $method->label() }}</option>
                                     @endforeach
@@ -1468,10 +1578,12 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                             @if ($hasVoucherMethod)
                                 <div class="mb-4 rounded-xl border border-brand-100 bg-brand-50/50 p-4">
-                                    <label for="collection-shared-voucher" class="label">Id. Transferencia / Voucher</label>
+                                    <label for="collection-shared-voucher" class="label">Id. Transferencia /
+                                        Voucher</label>
                                     <input id="collection-shared-voucher" type="text" maxlength="64"
-                                        wire:model.live.debounce.300ms="sharedVoucherCode" placeholder="Ej. 1120101023"
-                                        aria-describedby="collection-shared-voucher-help" class="input">
+                                        wire:model.live.debounce.300ms="sharedVoucherCode"
+                                        placeholder="Ej. 1120101023" aria-describedby="collection-shared-voucher-help"
+                                        class="input">
                                     <p id="collection-shared-voucher-help" class="mt-1 text-xs text-muted">
                                         Se copia en todos los clientes; puedes ajustar uno en su tarjeta si hace falta.
                                     </p>
@@ -1490,19 +1602,24 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                         <div class="flex items-baseline justify-between gap-3">
                                             <p class="min-w-0 truncate font-medium text-ink">
                                                 {{ $group['customer']?->name }}
-                                                <span class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
+                                                <span
+                                                    class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
                                             </p>
                                             <p class="shrink-0 text-xs text-muted">
-                                                {{ $group['invoices']->count() }} {{ $group['invoices']->count() === 1 ? 'factura' : 'facturas' }} · se creará un cobro
+                                                {{ $group['invoices']->count() }}
+                                                {{ $group['invoices']->count() === 1 ? 'factura' : 'facturas' }} · se
+                                                creará un cobro
                                             </p>
                                         </div>
 
                                         <div class="grid gap-4 sm:grid-cols-2">
                                             <div>
-                                                <label for="collection-payment-total-{{ $customerId }}" class="label">Total del cliente</label>
+                                                <label for="collection-payment-total-{{ $customerId }}"
+                                                    class="label">Total del cliente</label>
                                                 <div class="relative">
-                                                    <input id="collection-payment-total-{{ $customerId }}" type="text"
-                                                        value="{{ $money($group['total']) }}" readonly
+                                                    <input id="collection-payment-total-{{ $customerId }}"
+                                                        type="text" value="{{ $money($group['total']) }}"
+                                                        readonly
                                                         class="input bg-canvas pr-14 font-semibold tabular-nums">
                                                     <span
                                                         class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-sm font-medium text-muted">
@@ -1512,11 +1629,14 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                             </div>
 
                                             <div>
-                                                <label for="collection-payment-method-{{ $customerId }}" class="label">Método de pago</label>
+                                                <label for="collection-payment-method-{{ $customerId }}"
+                                                    class="label">Método de pago</label>
                                                 <select id="collection-payment-method-{{ $customerId }}"
-                                                    wire:model.live="payments.{{ $customerId }}.payment_method" required class="select">
+                                                    wire:model.live="payments.{{ $customerId }}.payment_method"
+                                                    required class="select">
                                                     @foreach (\App\Enums\PaymentMethod::cases() as $method)
-                                                        <option value="{{ $method->value }}">{{ $method->label() }}</option>
+                                                        <option value="{{ $method->value }}">{{ $method->label() }}
+                                                        </option>
                                                     @endforeach
                                                 </select>
                                                 @error('payments.' . $customerId . '.payment_method')
@@ -1526,11 +1646,16 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                                             @if ($group['requires_voucher'])
                                                 <div>
-                                                    <label for="collection-payment-voucher-{{ $customerId }}" class="label">Id. Transferencia / Voucher</label>
-                                                    <input id="collection-payment-voucher-{{ $customerId }}" type="text" maxlength="64"
-                                                        wire:model="payments.{{ $customerId }}.voucher_code" placeholder="Ej. 1120101023"
-                                                        aria-describedby="collection-payment-voucher-help-{{ $customerId }}" class="input">
-                                                    <p id="collection-payment-voucher-help-{{ $customerId }}" class="mt-1 text-xs text-muted">
+                                                    <label for="collection-payment-voucher-{{ $customerId }}"
+                                                        class="label">Id. Transferencia / Voucher</label>
+                                                    <input id="collection-payment-voucher-{{ $customerId }}"
+                                                        type="text" maxlength="64"
+                                                        wire:model="payments.{{ $customerId }}.voucher_code"
+                                                        placeholder="Ej. 1120101023"
+                                                        aria-describedby="collection-payment-voucher-help-{{ $customerId }}"
+                                                        class="input">
+                                                    <p id="collection-payment-voucher-help-{{ $customerId }}"
+                                                        class="mt-1 text-xs text-muted">
                                                         Obligatorio para este método de pago.
                                                     </p>
                                                     @error('payments.' . $customerId . '.voucher_code')
@@ -1541,12 +1666,14 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                                             @if ($group['currency'] !== $tenantLocalCurrency)
                                                 <div>
-                                                    <label for="collection-payment-local-amount-{{ $customerId }}" class="label">
+                                                    <label for="collection-payment-local-amount-{{ $customerId }}"
+                                                        class="label">
                                                         Monto en moneda local
                                                         <span class="font-normal text-muted">(opcional)</span>
                                                     </label>
-                                                    <input id="collection-payment-local-amount-{{ $customerId }}" type="number" step="0.000001"
-                                                        min="0" inputmode="decimal"
+                                                    <input id="collection-payment-local-amount-{{ $customerId }}"
+                                                        type="number" step="0.000001" min="0"
+                                                        inputmode="decimal"
                                                         wire:model="payments.{{ $customerId }}.local_amount"
                                                         class="input tabular-nums">
                                                     @error('payments.' . $customerId . '.local_amount')
@@ -1557,17 +1684,20 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                         </div>
 
                                         <div>
-                                            <label for="collection-payment-proof-{{ $customerId }}" class="label">
+                                            <label for="collection-payment-proof-{{ $customerId }}"
+                                                class="label">
                                                 Comprobante <span class="font-normal text-muted">(opcional)</span>
                                             </label>
                                             <div class="rounded-xl border border-dashed border-line bg-canvas p-3">
-                                                <input id="collection-payment-proof-{{ $customerId }}" type="file"
-                                                    wire:model="payments.{{ $customerId }}.proof"
+                                                <input id="collection-payment-proof-{{ $customerId }}"
+                                                    type="file" wire:model="payments.{{ $customerId }}.proof"
                                                     accept=".jpg,.jpeg,.png,.webp,.pdf"
                                                     class="block w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-brand-700 hover:file:bg-brand-100">
-                                                <div class="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
+                                                <div
+                                                    class="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
                                                     <span>JPG, PNG, WEBP o PDF · máx. 5 MB</span>
-                                                    <span wire:loading wire:target="payments.{{ $customerId }}.proof"
+                                                    <span wire:loading
+                                                        wire:target="payments.{{ $customerId }}.proof"
                                                         class="font-medium text-brand-700">Subiendo…</span>
                                                 </div>
                                             </div>
@@ -1589,35 +1719,37 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
 
                         <div class="grid gap-4 sm:grid-cols-2">
                             @if (!$isMultipleCustomers)
-                            <div>
-                                <label for="collection-method" class="label">Método de pago</label>
-                                <select id="collection-method" wire:model.live="paymentMethod" required class="select">
-                                    @foreach (\App\Enums\PaymentMethod::cases() as $method)
-                                        <option value="{{ $method->value }}">{{ $method->label() }}</option>
-                                    @endforeach
-                                </select>
-                                @error('payment_method')
-                                    <p class="field-error">{{ $message }}</p>
-                                @enderror
-                            </div>
-
-                            @if ($requiresVoucher)
                                 <div>
-                                    <label for="collection-voucher" class="label">Id. Transferencia / Voucher</label>
-                                    <input id="collection-voucher" type="text" maxlength="64"
-                                        wire:model="voucherCode" placeholder="Ej. 1120101023"
-                                        aria-describedby="collection-voucher-help" class="input">
-                                    <p id="collection-voucher-help" class="mt-1 text-xs text-muted">
-                                        Obligatorio para este método de pago.
-                                    </p>
-                                    @error('voucherCode')
-                                        <p class="field-error">{{ $message }}</p>
-                                    @enderror
-                                    @error('voucher_code')
+                                    <label for="collection-method" class="label">Método de pago</label>
+                                    <select id="collection-method" wire:model.live="paymentMethod" required
+                                        class="select">
+                                        @foreach (\App\Enums\PaymentMethod::cases() as $method)
+                                            <option value="{{ $method->value }}">{{ $method->label() }}</option>
+                                        @endforeach
+                                    </select>
+                                    @error('payment_method')
                                         <p class="field-error">{{ $message }}</p>
                                     @enderror
                                 </div>
-                            @endif
+
+                                @if ($requiresVoucher)
+                                    <div>
+                                        <label for="collection-voucher" class="label">Id. Transferencia /
+                                            Voucher</label>
+                                        <input id="collection-voucher" type="text" maxlength="64"
+                                            wire:model="voucherCode" placeholder="Ej. 1120101023"
+                                            aria-describedby="collection-voucher-help" class="input">
+                                        <p id="collection-voucher-help" class="mt-1 text-xs text-muted">
+                                            Obligatorio para este método de pago.
+                                        </p>
+                                        @error('voucherCode')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
+                                        @error('voucher_code')
+                                            <p class="field-error">{{ $message }}</p>
+                                        @enderror
+                                    </div>
+                                @endif
                             @endif
 
                             <div>
@@ -1635,11 +1767,13 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                     @if ($isBlock || $isMultipleCustomers) aria-describedby="collection-delivered-by-help" @endif>
                                     <option value="">Ninguno</option>
                                     @foreach ($deliverers as $deliverer)
-                                        <option value="{{ $deliverer['value'] }}">{{ $deliverer['label'] }}</option>
+                                        <option value="{{ $deliverer['value'] }}">{{ $deliverer['label'] }}
+                                        </option>
                                     @endforeach
                                 </select>
                                 @if ($isMultipleCustomers)
-                                    <p id="collection-delivered-by-help" class="mt-1 text-xs text-muted">Aplica a todos
+                                    <p id="collection-delivered-by-help" class="mt-1 text-xs text-muted">Aplica a
+                                        todos
                                         los cobros.</p>
                                 @elseif ($isBlock)
                                     <p id="collection-delivered-by-help" class="mt-1 text-xs text-muted">Aplica a todo
@@ -1652,42 +1786,622 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                         </div>
                     </fieldset>
 
-                    {{-- Respaldo --}}
-                    <fieldset class="border-t border-line pt-6">
-                        <legend class="sr-only">Respaldo</legend>
-                        <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted" aria-hidden="true">
-                            Respaldo</p>
+                    {{-- Notas de remisión --}}
+                    @if (!$isMultipleCustomers)
+                        <fieldset class="border-t border-line pt-5 sm:pt-6">
+                            <legend class="sr-only">Notas de remisión</legend>
+                            <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted"
+                                aria-hidden="true">
+                                Notas de remisión
+                            </p>
 
-                        <div class="grid gap-4">
-                            @if (!$isMultipleCustomers)
-                            <div>
-                                <label for="collection-proof" class="label">
-                                    Comprobante <span class="font-normal text-muted">(opcional)</span>
-                                </label>
-                                <div class="rounded-xl border border-dashed border-line bg-canvas p-3">
-                                    <input id="collection-proof" type="file" wire:model="proof"
-                                        accept=".jpg,.jpeg,.png,.webp,.pdf"
-                                        class="block w-full text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-brand-700 hover:file:bg-brand-100">
-                                    <div class="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
-                                        <span>JPG, PNG, WEBP o PDF · máx. 5 MB</span>
-                                        <span wire:loading wire:target="proof"
-                                            class="font-medium text-brand-700">Subiendo…</span>
+                            @php
+                                $selectedForNotes = $selectedInvoices;
+                                $tenantRequiresNote =
+                                    $selectedForNotes->first()?->tenant?->requires_delivery_note ?? false;
+                            @endphp
+
+                            @if (filled($selectedForNotes))
+                                <fieldset class="min-w-0">
+
+                                    {{-- Encabezado general --}}
+                                    <legend class="mb-3 w-full">
+                                        <span class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+
+                                            <span
+                                                class="inline-flex items-center gap-2 text-sm font-semibold text-ink">
+                                                Notas de entrega
+
+                                                <span
+                                                    class="inline-flex h-5 min-w-5 items-center justify-center
+                                 rounded-full bg-brand-100 px-1.5 text-xs font-semibold
+                                 tabular-nums text-brand-800">
+                                                    {{ count($selectedForNotes) }}
+                                                </span>
+                                            </span>
+
+                                            @if ($tenantRequiresNote)
+                                                <span
+                                                    class="inline-flex items-center gap-1 text-xs font-medium text-muted">
+                                                    <span class="text-rose-600" aria-hidden="true">*</span>
+                                                    Obligatorias
+                                                </span>
+                                            @else
+                                                <span class="text-xs text-muted">
+                                                    Opcionales
+                                                </span>
+                                            @endif
+
+                                        </span>
+                                    </legend>
+
+                                    {{-- Grid responsive según el espacio disponible --}}
+                                    <div
+                                        class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]
+                    items-start gap-3">
+
+                                        @foreach ($selectedForNotes as $noteInvoice)
+                                            @php
+                                                $id = (string) $noteInvoice->id;
+                                                $invoiceNumber = $noteInvoice->displayNumber();
+                                                $inputId = "delivery-note-{$id}";
+                                                $field = "deliveryNotes.{$id}";
+
+                                                $source = $deliveryNoteSources[$id] ?? '';
+                                                $value = $deliveryNotes[$id] ?? '';
+                                                $suggestions = $deliveryNoteSuggestions[$id] ?? [];
+
+                                                $hasError = $errors->has($field);
+                                                $isCatalog = $source === 'catalog';
+                                                $isManual = $source === 'manual' && $value !== '';
+                                            @endphp
+
+                                            {{-- Tarjeta de factura --}}
+                                            <div wire:key="delivery-note-card-{{ $id }}"
+                                                @class([
+                                                    'min-w-0 rounded-xl border bg-surface p-3 transition-colors',
+                                                    'border-line focus-within:border-brand-500' => !$hasError,
+                                                    'border-rose-300' => $hasError,
+                                                ])>
+
+                                                <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+
+                                                    {{-- Factura y estado --}}
+                                                    <div
+                                                        class="flex min-w-0 flex-[1_1_12rem] items-center
+                                    justify-between gap-2">
+
+                                                        <div class="flex min-w-0 items-baseline gap-1.5">
+                                                            <span class="shrink-0 text-xs font-medium text-muted">
+                                                                Factura
+                                                            </span>
+
+                                                            <span
+                                                                class="min-w-0 break-all text-sm font-semibold
+                                             tabular-nums text-ink">
+                                                                {{ $invoiceNumber }}
+                                                            </span>
+                                                        </div>
+
+                                                        {{-- Indicador de origen --}}
+                                                        <span id="{{ $inputId }}-status" role="status"
+                                                            class="shrink-0">
+                                                            @if ($isCatalog && !$hasError)
+                                                                <span
+                                                                    class="inline-flex items-center gap-1.5 rounded-full
+                                                 bg-emerald-50 px-2 py-0.5 text-xs
+                                                 font-medium text-emerald-700">
+
+                                                                    <span
+                                                                        class="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                                                                        aria-hidden="true"></span>
+
+                                                                    En ERP
+                                                                </span>
+                                                            @elseif ($isManual && !$hasError)
+                                                                <span title="Se guardará como nota escrita"
+                                                                    class="inline-flex items-center gap-1 rounded-full
+                                               bg-amber-50 px-2 py-0.5 text-xs
+                                               font-medium text-amber-700">
+                                                                    <svg class="h-3 w-3" fill="none"
+                                                                        viewBox="0 0 24 24" stroke="currentColor"
+                                                                        stroke-width="2" aria-hidden="true">
+                                                                        <path stroke-linecap="round"
+                                                                            stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875
+                                                   1.875 0 112.652 2.652L10.582
+                                                   16.07a4.5 4.5 0 01-1.897
+                                                   1.13L6 18l.8-2.685a4.5 4.5 0
+                                                   011.13-1.897l8.932-8.931zm0
+                                                   0L19.5 7.125" />
+                                                                    </svg>
+
+                                                                    Manual
+                                                                </span>
+                                                            @endif
+                                                        </span>
+
+                                                    </div>
+
+                                                    {{-- Campo de entrada --}}
+                                                    <div @class([
+                                                        'flex min-w-0 flex-[1_1_14rem] items-center rounded-lg',
+                                                        'border bg-surface transition focus-within:ring-2',
+                                                        'border-line focus-within:border-brand-500 focus-within:ring-brand-100' => !$hasError,
+                                                        'border-rose-400 focus-within:border-rose-500 focus-within:ring-rose-100' => $hasError,
+                                                    ])>
+
+                                                        <label for="{{ $inputId }}"
+                                                            class="flex shrink-0 cursor-text items-center self-stretch
+                                       border-r border-line px-3 text-xs font-medium text-muted">
+                                                            N.º nota
+
+                                                            <span class="sr-only">
+                                                                de entrega para la factura {{ $invoiceNumber }}
+                                                            </span>
+                                                        </label>
+
+                                                        <input id="{{ $inputId }}" type="text"
+                                                            inputmode="numeric" maxlength="32" autocomplete="off"
+                                                            placeholder="Ej. 00100"
+                                                            wire:model.live.debounce.300ms="{{ $field }}"
+                                                            @required($tenantRequiresNote)
+                                                            aria-invalid="{{ $hasError ? 'true' : 'false' }}"
+                                                            aria-describedby="{{ $inputId }}-{{ $hasError ? 'error' : 'status' }}"
+                                                            class="h-11 min-w-0 flex-1 rounded-r-lg border-0
+                                       bg-transparent px-3 py-0 text-base font-medium
+                                       tabular-nums text-ink placeholder:font-normal
+                                       placeholder:text-muted focus:outline-none
+                                       focus:ring-0 md:h-10 md:text-sm">
+
+                                                    </div>
+
+                                                </div>
+
+                                                {{-- Error de validación --}}
+                                                @error($field)
+                                                    <p id="{{ $inputId }}-error" role="alert"
+                                                        class="mt-1.5 text-xs font-medium text-rose-600">
+                                                        {{ $message }}
+                                                    </p>
+                                                @enderror
+
+                                                {{-- Sugerencias del ERP --}}
+                                                @if (filled($suggestions))
+                                                    <ul aria-label="Notas sugeridas para la factura {{ $invoiceNumber }}"
+                                                        class="mt-2 max-h-52 divide-y divide-line overflow-y-auto
+                                   overscroll-contain rounded-lg border border-line bg-surface">
+
+                                                        @foreach ($suggestions as $suggestion)
+                                                            @php
+                                                                $noteNumber = (string) $suggestion['number'];
+                                                            @endphp
+
+                                                            <li
+                                                                wire:key="dn-suggestion-{{ $id }}-{{ $noteNumber }}">
+
+                                                                <button type="button"
+                                                                    wire:click="pickDeliveryNoteSuggestion(@js($id), @js($noteNumber))"
+                                                                    class="group block w-full px-3 py-2.5 text-left
+                                               transition-colors hover:bg-brand-50
+                                               focus-visible:bg-brand-50
+                                               focus-visible:outline-none
+                                               focus-visible:ring-2
+                                               focus-visible:ring-inset
+                                               focus-visible:ring-brand-500">
+
+                                                                    {{-- Número y vinculación --}}
+                                                                    <span
+                                                                        class="flex items-center justify-between gap-2">
+
+                                                                        <span
+                                                                            class="min-w-0 break-all text-sm font-semibold
+                                                         tabular-nums text-ink
+                                                         group-hover:text-brand-800">
+
+                                                                            {{ $noteNumber }}
+
+                                                                        </span>
+
+                                                                        @if ($suggestion['linked'])
+                                                                            <span
+                                                                                class="inline-flex shrink-0 items-center
+                                                             gap-1 rounded-full bg-brand-100
+                                                             px-2 py-0.5 text-[11px]
+                                                             font-semibold text-brand-800">
+
+                                                                                <svg class="h-3 w-3" fill="none"
+                                                                                    viewBox="0 0 24 24"
+                                                                                    stroke="currentColor"
+                                                                                    stroke-width="2.5"
+                                                                                    aria-hidden="true">
+                                                                                    <path stroke-linecap="round"
+                                                                                        stroke-linejoin="round"
+                                                                                        d="M5 13l4 4L19 7" />
+                                                                                </svg>
+
+                                                                                Vinculada
+
+                                                                                <span class="sr-only">
+                                                                                    a esta factura
+                                                                                </span>
+                                                                            </span>
+                                                                        @endif
+
+                                                                    </span>
+
+                                                                    {{-- Cliente y fecha --}}
+                                                                    <span
+                                                                        class="mt-0.5 flex items-baseline
+                                                     justify-between gap-2 text-xs text-muted">
+
+                                                                        <span class="min-w-0 flex-1 break-words">
+                                                                            {{ $suggestion['customer_name'] }}
+                                                                        </span>
+
+                                                                        @if (!empty($suggestion['doc_date']))
+                                                                            <span class="shrink-0 tabular-nums">
+                                                                                {{ $suggestion['doc_date'] }}
+                                                                            </span>
+                                                                        @endif
+
+                                                                    </span>
+
+                                                                </button>
+
+                                                            </li>
+                                                        @endforeach
+
+                                                    </ul>
+                                                @endif
+
+                                            </div>
+                                        @endforeach
+
                                     </div>
+
+                                    {{-- Información compartida, sin repetirla en cada factura --}}
+                                    @if (collect($deliveryNoteSources ?? [])->contains('manual'))
+                                        <p class="mt-2.5 flex items-start gap-1.5 text-xs text-muted">
+
+                                            <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none"
+                                                viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"
+                                                aria-hidden="true">
+                                                <circle cx="12" cy="12" r="9" />
+                                                <path stroke-linecap="round" stroke-linejoin="round"
+                                                    d="M12 11v5m0-8h.01" />
+                                            </svg>
+
+                                            <span>
+                                                Las notas marcadas como
+                                                <strong class="font-medium text-amber-700">Manual</strong>
+                                                se guardarán como texto.
+                                            </span>
+
+                                        </p>
+                                    @endif
+
+                                </fieldset>
+                            @endif
+                        </fieldset>
+                    @else
+                        <fieldset class="border-t border-line pt-5 sm:pt-6">
+                            <legend class="sr-only">Notas de remisión</legend>
+                            <p class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted"
+                                aria-hidden="true">
+                                Notas de remisión
+                            </p>
+
+                            @php
+                                $tenantRequiresNote =
+                                    $selectedInvoices->first()?->tenant?->requires_delivery_note ?? false;
+                            @endphp
+
+                            @foreach ($selectionGroups as $group)
+                                <div class="mb-4">
+                                    <p class="font-medium text-ink mb-2">
+                                        {{ $group['customer']?->name }}
+                                        <span
+                                            class="ml-1 font-mono text-[11px] font-normal text-muted">{{ $group['customer']?->cardcode }}</span>
+                                    </p>
+                                    @foreach ($group['invoices'] as $noteInvoice)
+                                        <div class="mb-3 ml-4">
+                                            <label for="delivery-note-{{ $noteInvoice->id }}" class="label">
+                                                NR de Fact -> {{ $noteInvoice->displayNumber() }}
+                                                @if ($tenantRequiresNote)
+                                                    <span class="text-rose-600 ml-1" aria-hidden="true">*</span>
+                                                @endif
+                                            </label>
+                                            <input id="delivery-note-{{ $noteInvoice->id }}" type="text"
+                                                maxlength="32" inputmode="numeric"
+                                                wire:model.live.debounce.300ms="deliveryNotes.{{ $noteInvoice->id }}"
+                                                placeholder="Ej. 00100"
+                                                @if ($tenantRequiresNote) required @endif class="input">
+                                            @error("deliveryNotes.{{ $noteInvoice->id }}")
+                                                <p class="field-error mt-1.5">{{ $message }}</p>
+                                            @enderror
+                                            @if (!empty($deliveryNoteSuggestions[$noteInvoice->id] ?? []))
+                                                <ul
+                                                    class="mt-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+                                                    @foreach ($deliveryNoteSuggestions[$noteInvoice->id] as $suggestion)
+                                                        <li
+                                                            wire:key="dn-suggestion-{{ $noteInvoice->id }}-{{ $suggestion['number'] }}">
+                                                            <button type="button"
+                                                                wire:click="pickDeliveryNoteSuggestion('{{ $noteInvoice->id }}', '{{ $suggestion['number'] }}')"
+                                                                class="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition hover:bg-brand-50">
+                                                                <span><span
+                                                                        class="font-semibold text-ink">{{ $suggestion['number'] }}</span>
+                                                                    <span
+                                                                        class="text-muted">{{ $suggestion['customer_name'] }}
+                                                                        {{ $suggestion['doc_date'] ? '· ' . $suggestion['doc_date'] : '' }}</span></span>
+                                                                @if ($suggestion['linked'])
+                                                                    <span
+                                                                        class="shrink-0 rounded-full bg-brand-100 px-1.5 py-px text-[10px] font-semibold text-brand-800">Vinculada
+                                                                        a esta factura</span>
+                                                                @endif
+                                                            </button>
+                                                        </li>
+                                                    @endforeach
+                                                </ul>
+                                            @endif
+                                            @if (($deliveryNoteSources[$noteInvoice->id] ?? '') === 'catalog')
+                                                <p class="mt-1.5 text-[11px] font-medium text-emerald-700">Encontrada
+                                                    en ERP</p>
+                                            @elseif (($deliveryNoteSources[$noteInvoice->id] ?? '') === 'manual' && ($deliveryNotes[$noteInvoice->id] ?? '') !== '')
+                                                <p class="mt-1.5 text-[11px] text-muted">Manual: se guardará como nota
+                                                    escrita.</p>
+                                            @endif
+                                            @if ($tenantRequiresNote)
+                                                <p class="mt-1 text-[11px] text-muted">Obligatorio para esta empresa.
+                                                </p>
+                                            @endif
+                                        </div>
+                                    @endforeach
                                 </div>
-                                @error('proof')
-                                    <p class="field-error">{{ $message }}</p>
-                                @enderror
-                            </div>
+                            @endforeach
+                        </fieldset>
+                    @endif
+
+                    {{-- Respaldo --}}
+                    <fieldset class="border-t border-line pt-5 sm:pt-6" x-data="{
+                        dragging: false,
+                        uploading: false,
+                        uploaded: false,
+                        failed: false,
+                        progress: 0,
+                        fileName: '',
+                        fileSize: '',
+
+                        setFile(file) {
+                            if (!file) return;
+
+                            this.fileName = file.name;
+                            this.fileSize = (file.size / 1024 / 1024).toFixed(2) + ' MB';
+                            this.uploading = false;
+                            this.uploaded = false;
+                            this.failed = false;
+                            this.progress = 0;
+                        },
+                    }"
+                        x-on:livewire-upload-start="
+        uploading = true;
+        uploaded = false;
+        failed = false;
+        progress = 0;
+    "
+                        x-on:livewire-upload-progress="progress = $event.detail.progress"
+                        x-on:livewire-upload-finish="
+        uploading = false;
+        uploaded = true;
+        progress = 100;
+    "
+                        x-on:livewire-upload-error="
+        uploading = false;
+        failed = true;
+    "
+                        x-on:livewire-upload-cancel="
+        uploading = false;
+        progress = 0;
+    ">
+                        <legend class="sr-only">Respaldo</legend>
+
+                        <div class="mb-3.5 flex items-center justify-between gap-2 sm:mb-4">
+                            <p class="text-xs font-semibold uppercase tracking-wider text-muted" aria-hidden="true">
+                                Respaldo
+                            </p>
+                            <span class="text-xs text-muted">Opcional</span>
+                        </div>
+
+                        <div class="grid gap-4 sm:gap-5">
+                            @if (!$isMultipleCustomers)
+                                <div>
+                                    <label for="collection-proof" class="label">
+                                        Comprobante
+                                        <span class="font-normal text-muted">(opcional)</span>
+                                    </label>
+
+                                    <label for="collection-proof" :aria-busy="uploading"
+                                        x-on:dragover.prevent="if (! uploading) dragging = true"
+                                        x-on:dragleave.prevent="dragging = false"
+                                        x-on:drop.prevent="
+                        dragging = false;
+
+                        if (! uploading && $event.dataTransfer.files.length) {
+                            $refs.proof.files = $event.dataTransfer.files;
+                            $refs.proof.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    "
+                                        :class="{
+                                            'border-brand-400 bg-brand-50/70 ring-4 ring-brand-500/10': dragging,
+                                            'border-brand-300 bg-brand-50/40': uploading && !dragging,
+                                            'border-emerald-300 bg-emerald-50/40': uploaded && !uploading,
+                                            'border-rose-300 bg-rose-50/40': failed && !uploading,
+                                            'border-line bg-canvas active:bg-brand-50/50 hover:border-brand-300 hover:bg-brand-50/30':
+                                                !dragging && !uploading && !uploaded && !failed
+                                        }"
+                                        class="group mt-2 block cursor-pointer rounded-xl border border-dashed p-3.5 transition duration-200 active:scale-[0.99] sm:rounded-2xl sm:p-5 sm:active:scale-100">
+                                        <input x-ref="proof" id="collection-proof" type="file"
+                                            wire:model="proof" accept=".jpg,.jpeg,.png,.webp,.pdf" class="sr-only"
+                                            x-on:change="setFile($event.target.files[0])" :disabled="uploading">
+
+                                        {{-- En móvil: apilado limpio o alineado arriba; en sm+: fila centrada --}}
+                                        <div
+                                            class="pointer-events-none flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                                            {{-- Fila superior en móvil: Ícono + Badge de estado --}}
+                                            <div class="flex items-center justify-between gap-3 sm:contents">
+                                                {{-- Icono de estado --}}
+                                                <span
+                                                    :class="{
+                                                        'border-brand-200 bg-brand-100 text-brand-700': uploading,
+                                                        'border-emerald-200 bg-emerald-100 text-emerald-700': uploaded &&
+                                                            !uploading,
+                                                        'border-rose-200 bg-rose-100 text-rose-700': failed && !
+                                                            uploading,
+                                                        'border-line bg-surface text-muted group-hover:border-brand-200 group-hover:text-brand-700':
+                                                            !uploading && !uploaded && !failed
+                                                    }"
+                                                    class="flex size-10 shrink-0 items-center justify-center rounded-xl border transition-colors sm:size-12">
+                                                    {{-- Reposo --}}
+                                                    <svg x-show="! uploading && ! uploaded && ! failed" class="size-5"
+                                                        fill="none" stroke="currentColor" stroke-width="1.7"
+                                                        stroke-linecap="round" stroke-linejoin="round"
+                                                        viewBox="0 0 24 24" aria-hidden="true">
+                                                        <path d="M12 16V4m0 0L8 8m4-4 4 4" />
+                                                        <path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4" />
+                                                    </svg>
+
+                                                    {{-- Procesando --}}
+                                                    <svg x-show="uploading" x-cloak
+                                                        class="size-5 motion-safe:animate-spin" fill="none"
+                                                        viewBox="0 0 24 24" aria-hidden="true">
+                                                        <circle cx="12" cy="12" r="9"
+                                                            stroke="currentColor" stroke-opacity=".25"
+                                                            stroke-width="2.5" />
+                                                        <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor"
+                                                            stroke-width="2.5" stroke-linecap="round" />
+                                                    </svg>
+
+                                                    {{-- Completado --}}
+                                                    <svg x-show="uploaded && ! uploading" x-cloak class="size-5"
+                                                        fill="none" stroke="currentColor" stroke-width="2"
+                                                        stroke-linecap="round" stroke-linejoin="round"
+                                                        viewBox="0 0 24 24" aria-hidden="true">
+                                                        <path d="m5 12 4 4L19 6" />
+                                                    </svg>
+
+                                                    {{-- Error --}}
+                                                    <svg x-show="failed && ! uploading" x-cloak class="size-5"
+                                                        fill="none" stroke="currentColor" stroke-width="1.8"
+                                                        stroke-linecap="round" stroke-linejoin="round"
+                                                        viewBox="0 0 24 24" aria-hidden="true">
+                                                        <path d="M12 9v4m0 4h.01" />
+                                                        <path
+                                                            d="M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z" />
+                                                    </svg>
+                                                </span>
+
+                                                {{-- Badge visible arriba en móvil, y al final en sm+ --}}
+                                                <div class="sm:order-last sm:shrink-0">
+                                                    <span x-show="! uploading && ! uploaded && ! failed"
+                                                        class="inline-flex rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold text-ink-soft transition group-hover:border-brand-200 group-hover:text-brand-700 sm:px-2.5 sm:text-[11px]">
+                                                        Examinar
+                                                    </span>
+
+                                                    <span x-show="uploading" x-cloak
+                                                        class="text-xs font-semibold tabular-nums text-brand-700"
+                                                        x-text="progress + '%'"></span>
+
+                                                    <span x-show="uploaded && ! uploading" x-cloak
+                                                        class="inline-flex rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                                                        Listo
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            {{-- Texto --}}
+                                            <span class="min-w-0 flex-1">
+                                                <span class="block text-sm font-semibold leading-snug text-ink"
+                                                    aria-live="polite"
+                                                    x-text="
+                                    uploading
+                                        ? 'Subiendo comprobante…'
+                                        : uploaded
+                                            ? 'Comprobante cargado'
+                                            : failed
+                                                ? 'No se pudo subir el archivo'
+                                                : 'Sube tu comprobante'
+                                "></span>
+
+                                                <span class="mt-0.5 block text-xs leading-relaxed text-muted"
+                                                    :class="{ 'truncate': fileName }"
+                                                    x-text="
+                                    fileName
+                                        ? fileName
+                                        : 'Toca para seleccionar o arrastra tu archivo aquí'
+                                "></span>
+
+                                                <span
+                                                    class="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted">
+                                                    <template x-if="fileName">
+                                                        <span class="font-medium text-ink-soft"
+                                                            x-text="fileSize + ' ·'"></span>
+                                                    </template>
+                                                    <span>JPG, PNG, WEBP o PDF</span>
+                                                    <span aria-hidden="true">·</span>
+                                                    <span>máx. 5 MB</span>
+                                                </span>
+                                            </span>
+                                        </div>
+                                    </label>
+
+                                    {{-- Progreso real de Livewire --}}
+                                    <div x-show="uploading || uploaded" x-cloak class="mt-3" aria-live="polite">
+                                        <div class="h-1.5 overflow-hidden rounded-full bg-line/70" role="progressbar"
+                                            aria-label="Progreso de carga del comprobante" aria-valuemin="0"
+                                            aria-valuemax="100" :aria-valuenow="progress">
+                                            <div class="h-full rounded-full transition-[width] duration-200 ease-out"
+                                                :class="uploaded ? 'bg-emerald-500' : 'bg-brand-500'"
+                                                :style="`width: ${progress}%`"></div>
+                                        </div>
+
+                                        <p class="mt-1.5 text-xs text-muted"
+                                            x-text="
+                            uploading
+                                ? 'Procesando la carga, espera un momento…'
+                                : 'El archivo se adjuntará al guardar el registro.'
+                        ">
+                                        </p>
+                                    </div>
+
+                                    @error('proof')
+                                        <p class="field-error" role="alert">{{ $message }}</p>
+                                    @enderror
+                                </div>
                             @endif
 
-                            <div>
-                                <label for="collection-notes" class="label">
-                                    Notas <span class="font-normal text-muted">(opcional)</span>
-                                </label>
-                                <textarea id="collection-notes" rows="3" maxlength="1000" wire:model="notes" class="input resize-y"
-                                    placeholder="Información adicional para el equipo de cobranzas"></textarea>
+                            {{-- Notas --}}
+                            <div x-data="{ count: {{ mb_strlen($notes ?? '') }} }">
+                                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                                    <label for="collection-notes" class="label">
+                                        Notas
+                                        <span class="font-normal text-muted">(opcional)</span>
+                                    </label>
+
+                                    <span class="text-[11px] tabular-nums text-muted">
+                                        <span x-text="count"></span>/1000
+                                    </span>
+                                </div>
+
+                                <textarea id="collection-notes" rows="3" maxlength="1000" wire:model="notes"
+                                    x-on:input="count = $event.target.value.length"
+                                    class="input mt-2 min-h-24 w-full resize-y text-base leading-6 sm:min-h-28 sm:text-sm"
+                                    placeholder="Agrega información útil para el equipo de cobranzas…"></textarea>
+
+                                <p class="mt-1.5 text-xs leading-relaxed text-muted">
+                                    Puedes incluir referencias, acuerdos o detalles del pago.
+                                </p>
+
                                 @error('notes')
-                                    <p class="field-error">{{ $message }}</p>
+                                    <p class="field-error" role="alert">{{ $message }}</p>
                                 @enderror
                             </div>
                         </div>
@@ -1702,7 +2416,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                     <input id="collection-duplicate-confirmed" type="checkbox"
                                         wire:model="duplicateConfirmed"
                                         class="mt-0.5 size-4 shrink-0 rounded border-amber-300 text-amber-700 focus:ring-amber-500">
-                                    <span>Entiendo que podría tratarse de un cobro duplicado y aun así quiero registrarlo.</span>
+                                    <span>Entiendo que podría tratarse de un cobro duplicado y aun así quiero
+                                        registrarlo.</span>
                                 </label>
                                 @error('duplicateConfirmed')
                                     <p class="field-error">{{ $message }}</p>
@@ -1741,7 +2456,8 @@ new #[Layout('layouts.app')] #[Title('Registrar cobro')] class extends Component
                                 stroke-width="4" />
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v4a4 4 0 0 0-4 4H4z" />
                         </svg>
-                        <span wire:loading.remove wire:target="save">{{ $isMultipleCustomers ? "Registrar {$customerCount} cobros" : 'Registrar cobro' }}</span>
+                        <span wire:loading.remove
+                            wire:target="save">{{ $isMultipleCustomers ? "Registrar {$customerCount} cobros" : 'Registrar cobro' }}</span>
                         <span wire:loading wire:target="save">Registrando…</span>
                     </button>
                 </div>

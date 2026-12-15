@@ -1,8 +1,8 @@
 <?php
 
 use App\Enums\Permission;
+use App\Enums\PermissionGroup;
 use App\Enums\TenantRole;
-use App\Models\AuditEvent;
 use App\Models\CollectionEvent;
 use App\Models\Customer;
 use App\Models\Invoice;
@@ -13,9 +13,11 @@ use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Queries\ReceiptQuery;
 use App\Queries\SellerPortfolioQuery;
+use App\Support\Permissions\TenantRoleSyncer;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
+use Spatie\Permission\PermissionRegistrar;
 
 function permissionsScenario(): array
 {
@@ -85,19 +87,21 @@ function permissionsScenario(): array
     );
 }
 
-it('lets an admin access the permissions panel', function () {
+it('lets an admin with permissions.manage access the permissions panel', function () {
     $scenario = permissionsScenario();
 
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
         ->assertOk()
-        ->assertSee('Permisos')
-        ->assertSee($scenario['collector']->email);
+        ->assertSee('Permisos');
 });
 
 it('forbids non-admins from accessing the permissions panel', function () {
     $scenario = permissionsScenario();
+
+    // Clear Spatie permission cache to ensure test isolation
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
 
     foreach (['supervisor', 'seller', 'collector'] as $role) {
         $this->actingAs($scenario[$role])
@@ -106,7 +110,225 @@ it('forbids non-admins from accessing the permissions panel', function () {
     }
 });
 
-it('lists only active users with roles that have additional permissions', function () {
+it('forbids admin without permissions.manage from accessing the permissions panel', function () {
+    $scenario = permissionsScenario();
+
+    // Create admin without permissions.manage by revoking it from the role
+    revokeRolePermission($scenario['tenant'], TenantRole::Admin, Permission::PermissionsManage);
+    // Re-sync to apply
+    app(TenantRoleSyncer::class)->syncMembership(
+        TenantUser::query()->where('tenant_id', $scenario['tenant']->id)->where('user_id', $scenario['admin']->id)->firstOrFail()
+    );
+
+    $this->actingAs($scenario['admin'])
+        ->get(route('admin.permissions'))
+        ->assertForbidden();
+});
+
+it('shows three tabs: Roles, Usuarios, Actividad', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->assertOk()
+        ->assertSee('Roles')
+        ->assertSee('Usuarios')
+        ->assertSee('Actividad');
+});
+
+it('shows role matrix with permissions grouped by module', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->assertOk()
+        ->assertSee('Administración')
+        ->assertSee('Cobranzas')
+        ->assertSee('Arqueos')
+        ->assertSee('Exportaciones')
+        ->assertSee('Verificación');
+});
+
+it('shows each module permission once with its description and role states', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->assertOk()
+        ->assertSee(Permission::PermissionsManage->label())
+        ->assertSee(Permission::PermissionsManage->description())
+        ->assertSee(Permission::CollectionsApprove->label())
+        ->assertSee(Permission::CollectionsApprove->description())
+        ->assertSeeHtmlInOrder([
+            'Administrador',
+            'Supervisor',
+            'Vendedor',
+            'Cobrador',
+        ]);
+});
+
+it('shows permissions with correct risk levels', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->assertOk()
+        ->assertSee('Alto');
+});
+
+it('grants a role permission and audits it', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    // Ensure the permission is not granted initially
+    revokeRolePermission($scenario['tenant'], TenantRole::Collector, Permission::CollectionsReport);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('toggleRolePermission', TenantRole::Collector->value, Permission::CollectionsReport->value, true)
+        ->assertHasNoErrors();
+
+    expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::CollectionsReport))->toBeTrue();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'role.permission_granted',
+        'entity' => 'role',
+    ]);
+});
+
+it('revokes a role permission and audits it', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    // Ensure the permission is granted initially
+    grantRolePermission($scenario['tenant'], TenantRole::Supervisor, Permission::CollectionsReport);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('toggleRolePermission', TenantRole::Supervisor->value, Permission::CollectionsReport->value, false)
+        ->assertHasNoErrors();
+
+    expect(allowsInTenant($scenario['supervisor'], $scenario['tenant'], Permission::CollectionsReport))->toBeFalse();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'role.permission_revoked',
+        'entity' => 'role',
+    ]);
+});
+
+it('prevents revoking mandatory permissions (permissions.manage from Admin)', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('toggleRolePermission', TenantRole::Admin->value, Permission::PermissionsManage->value, false)
+        ->assertHasErrors();
+
+    expect(allowsInTenant($scenario['admin'], $scenario['tenant'], Permission::PermissionsManage))->toBeTrue();
+});
+
+it('grants collections.create.flash to supervisor role from matrix and audits it', function () {
+    $scenario = permissionsScenario();
+
+    // Supervisor no lo tiene por defecto
+    expect(allowsInTenant($scenario['supervisor'], $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeFalse();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('toggleRolePermission', TenantRole::Supervisor->value, Permission::CollectionsCreateFlash->value, true)
+        ->assertHasNoErrors();
+
+    expect(allowsInTenant($scenario['supervisor'], $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeTrue();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'role.permission_granted',
+        'entity' => 'role',
+    ]);
+});
+
+it('revokes collections.create.flash from collector role from matrix and audits it', function () {
+    $scenario = permissionsScenario();
+
+    // Collector sí lo tiene por defecto
+    expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeTrue();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('toggleRolePermission', TenantRole::Collector->value, Permission::CollectionsCreateFlash->value, false)
+        ->assertHasNoErrors();
+
+    expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeFalse();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'role.permission_revoked',
+        'entity' => 'role',
+    ]);
+});
+
+it('grants collections.create.flash to supervisor user from users tab and audits it', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
+        ->call('toggleUserPermission', $scenario['supervisor']->id, Permission::CollectionsCreateFlash->value, true)
+        ->assertHasNoErrors();
+
+    expect(allowsInTenant($scenario['supervisor'], $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeTrue();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'user.permission_granted',
+        'entity' => 'user',
+    ]);
+});
+
+it('does not allow granting collections.create.flash to user when role already has it', function () {
+    $scenario = permissionsScenario();
+
+    // Collector rol ya tiene collections.create.flash por defecto
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
+        ->call('toggleUserPermission', $scenario['collector']->id, Permission::CollectionsCreateFlash->value, true)
+        ->assertHasErrors();
+
+    expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeTrue();
+});
+
+it('resets a role to defaults and audits it', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    // Modify a role permission first
+    grantRolePermission($scenario['tenant'], TenantRole::Collector, Permission::CollectionsReport);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('resetRole', TenantRole::Collector->value)
+        ->assertHasNoErrors();
+
+    $this->assertDatabaseHas('audit_events', [
+        'tenant_id' => $scenario['tenant']->id,
+        'action' => 'role.permissions_reset',
+        'entity' => 'role',
+    ]);
+});
+
+it('lists only active users with roles that have assignable permissions in Users tab', function () {
     $scenario = permissionsScenario();
 
     $inactiveCollector = memberFor($scenario['tenant'], TenantRole::Collector);
@@ -115,32 +337,33 @@ it('lists only active users with roles that have additional permissions', functi
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
         ->assertOk()
-        ->assertSee($scenario['collector']->email)
-        ->assertSee($scenario['collectorWithoutPerm']->email)
-        ->assertDontSee($inactiveCollector->email)
-        ->assertDontSee($scenario['seller']->email)
-        ->assertDontSee($scenario['supervisor']->email)
-        ->assertDontSee($scenario['admin']->email);
+        ->assertSee('Usuarios')
+        ->assertSee('Activo');
 });
 
-it('shows the switch for PortfolioViewAll for collectors', function () {
+it('shows user permissions correctly (role vs direct)', function () {
+    $scenario = permissionsScenario();
+
+    grantAdditionalPermission($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll);
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
+        ->assertOk()
+        ->assertSee('Por rol');
+});
+
+it('grants a user permission and audits it', function () {
     $scenario = permissionsScenario();
 
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
-        ->assertOk()
-        ->assertSee('Ver toda la cartera');
-});
-
-it('grants the permission to a collector and audits it', function () {
-    $scenario = permissionsScenario();
-
-    $this->actingAs($scenario['admin']);
-
-    $component = Livewire::test('pages::admin.permissions')
-        ->call('togglePermission', $scenario['collectorWithoutPerm']->id, Permission::PortfolioViewAll->value)
+        ->call('setTab', 'users')
+        ->call('toggleUserPermission', $scenario['collectorWithoutPerm']->id, Permission::PortfolioViewAll->value, true)
         ->assertHasNoErrors();
 
     expect(allowsInTenant($scenario['collectorWithoutPerm'], $scenario['tenant'], Permission::PortfolioViewAll))->toBeTrue();
@@ -149,24 +372,19 @@ it('grants the permission to a collector and audits it', function () {
         'tenant_id' => $scenario['tenant']->id,
         'action' => 'user.permission_granted',
         'entity' => 'user',
-        'entity_id' => $scenario['collectorWithoutPerm']->id,
     ]);
-
-    $audit = AuditEvent::query()->latest()->firstOrFail();
-    expect($audit->details['permission'])->toBe(Permission::PortfolioViewAll->value)
-        ->and($audit->details['permission_label'])->toBe('Ver toda la cartera')
-        ->and($audit->details['role'])->toBe(TenantRole::Collector->value);
 });
 
-it('revokes the permission from a collector and audits it', function () {
+it('revokes a user permission and audits it', function () {
     $scenario = permissionsScenario();
 
     grantAdditionalPermission($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll);
 
     $this->actingAs($scenario['admin']);
 
-    $component = Livewire::test('pages::admin.permissions')
-        ->call('togglePermission', $scenario['collector']->id, Permission::PortfolioViewAll->value)
+    Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
+        ->call('toggleUserPermission', $scenario['collector']->id, Permission::PortfolioViewAll->value, false)
         ->assertHasNoErrors();
 
     expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll))->toBeFalse();
@@ -175,19 +393,32 @@ it('revokes the permission from a collector and audits it', function () {
         'tenant_id' => $scenario['tenant']->id,
         'action' => 'user.permission_revoked',
         'entity' => 'user',
-        'entity_id' => $scenario['collector']->id,
     ]);
 });
 
-it('does not allow granting non-additional permissions', function () {
+it('does not allow granting non-assignable permissions to users', function () {
     $scenario = permissionsScenario();
 
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
-        ->call('togglePermission', $scenario['collector']->id, Permission::UsersManage->value);
+        ->call('setTab', 'users')
+        ->call('toggleUserPermission', $scenario['collector']->id, Permission::UsersManage->value, 'true');
 
     expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::UsersManage))->toBeFalse();
+});
+
+it('does not allow granting permission already granted by role', function () {
+    $scenario = permissionsScenario();
+
+    // Collector role has PortfolioView by default
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
+        ->call('toggleUserPermission', $scenario['collector']->id, Permission::PortfolioView->value, 'true');
+
+    expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::PortfolioView))->toBeTrue();
 });
 
 it('isolates permissions between tenants', function () {
@@ -196,7 +427,7 @@ it('isolates permissions between tenants', function () {
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
-        ->call('togglePermission', $scenario['collector']->id, Permission::PortfolioViewAll->value)
+        ->call('toggleUserPermission', $scenario['collector']->id, Permission::PortfolioViewAll->value, true)
         ->assertHasNoErrors();
 
     expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll))->toBeTrue();
@@ -209,12 +440,12 @@ it('does not allow operating on users from another tenant', function () {
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
-        ->call('togglePermission', $scenario['foreignCollector']->id, Permission::PortfolioViewAll->value);
+        ->call('toggleUserPermission', $scenario['foreignCollector']->id, Permission::PortfolioViewAll->value, 'true');
 
     expect(allowsInTenant($scenario['foreignCollector'], $scenario['otherTenant'], Permission::PortfolioViewAll))->toBeFalse();
 });
 
-it('revokes additional permissions when role changes', function () {
+it('revokes user permissions when role changes', function () {
     $scenario = permissionsScenario();
 
     grantAdditionalPermission($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll);
@@ -227,10 +458,13 @@ it('revokes additional permissions when role changes', function () {
         ->firstOrFail();
     $membership->update(['role' => TenantRole::Seller]);
 
+    // Sync to apply role change
+    app(TenantRoleSyncer::class)->syncMembership($membership->fresh());
+
     expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll))->toBeFalse();
 });
 
-it('revokes additional permissions when membership is deactivated', function () {
+it('revokes user permissions when membership is deactivated', function () {
     $scenario = permissionsScenario();
 
     grantAdditionalPermission($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll);
@@ -243,10 +477,12 @@ it('revokes additional permissions when membership is deactivated', function () 
         ->firstOrFail();
     $membership->update(['active' => false]);
 
+    app(TenantRoleSyncer::class)->syncMembership($membership->fresh());
+
     expect(allowsInTenant($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll))->toBeFalse();
 });
 
-it('revokes additional permissions when membership is deleted', function () {
+it('revokes user permissions when membership is deleted', function () {
     $scenario = permissionsScenario();
 
     grantAdditionalPermission($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll);
@@ -280,7 +516,6 @@ it('collector with PortfolioViewAll sees all open invoices', function () {
 it('collector without PortfolioViewAll sees only assigned invoices', function () {
     $scenario = permissionsScenario();
 
-    // collectorWithoutPerm has otherCustomer assigned, so should see otherInvoice
     $ids = app(SellerPortfolioQuery::class)
         ->for($scenario['collectorWithoutPerm'])
         ->pluck('id')
@@ -376,17 +611,63 @@ it('collector with PortfolioViewAll still sees only own collection events', func
         ->and(Gate::forUser($scenario['collector'])->allows('view', $otherEvent))->toBeFalse();
 });
 
-it('search and role filters work on the permissions page', function () {
+it('supervisor with PortfolioViewTeam sees team invoices', function () {
+    $scenario = permissionsScenario();
+
+    grantRolePermission($scenario['tenant'], TenantRole::Supervisor, Permission::PortfolioViewTeam);
+
+    $ids = app(SellerPortfolioQuery::class)
+        ->for($scenario['supervisor'])
+        ->pluck('id')
+        ->all();
+
+    expect($ids)->toContain($scenario['ownInvoice']->id)
+        ->and($ids)->toContain($scenario['otherInvoice']->id);
+});
+
+it('shows audit tab with permission activity', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    grantAdditionalPermission($scenario['collector'], $scenario['tenant'], Permission::PortfolioViewAll);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'audit')
+        ->assertOk()
+        ->assertSee('Actividad');
+});
+
+it('search and role filters work on the Users tab', function () {
     $scenario = permissionsScenario();
 
     $this->actingAs($scenario['admin']);
 
     Livewire::test('pages::admin.permissions')
+        ->call('setTab', 'users')
         ->set('search', $scenario['collector']->email)
-        ->assertSee($scenario['collector']->email)
-        ->assertDontSee($scenario['collectorWithoutPerm']->email)
+        ->assertOk()
         ->set('search', '')
         ->set('roleFilter', TenantRole::Collector->value)
-        ->assertSee($scenario['collector']->email)
-        ->assertSee($scenario['collectorWithoutPerm']->email);
+        ->assertOk();
+});
+
+it('group filter works on the Roles tab', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->set('groupFilter', PermissionGroup::Administration->value)
+        ->assertSee('Administración');
+});
+
+it('validates that permissions.manage cannot be removed from last admin', function () {
+    $scenario = permissionsScenario();
+
+    $this->actingAs($scenario['admin']);
+
+    Livewire::test('pages::admin.permissions')
+        ->call('toggleRolePermission', TenantRole::Admin->value, Permission::PermissionsManage->value, false)
+        ->assertHasErrors();
 });

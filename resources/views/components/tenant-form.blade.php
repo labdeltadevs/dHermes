@@ -174,6 +174,21 @@
                                 </div>
                             </label>
                         </div>
+
+                        {{-- Exigir nota de remisión --}}
+                        <div class="sm:col-span-2">
+                            <label for="tenant-requires-delivery-note"
+                                class="flex cursor-pointer items-center gap-3 rounded-xl border border-line p-3.5 transition-colors hover:bg-canvas/50">
+                                <input id="tenant-requires-delivery-note" type="checkbox"
+                                    wire:model="requiresDeliveryNote"
+                                    class="size-5 shrink-0 rounded-md border-line text-brand-600 focus:ring-brand-500 focus:ring-offset-0">
+                                <div>
+                                    <p class="text-sm font-medium text-ink">Exigir nota de remisión en los cobros</p>
+                                    <p class="mt-0.5 text-xs text-muted">Si está activo, no se permitirá registrar cobros
+                                        (regulares ni flash) sin ingresar el número de nota de remisión.</p>
+                                </div>
+                            </label>
+                        </div>
                     </div>
                 </div>
 

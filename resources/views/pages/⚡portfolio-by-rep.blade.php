@@ -16,9 +16,15 @@ new #[Layout('layouts.app')] #[Title('Cartera por vendedor')] class extends Comp
 
     public function mount(): void
     {
-        $membership = auth()->user()?->currentMembership();
+        $user = auth()->user();
+        $membership = $user?->currentMembership();
 
-        abort_if($membership === null || ! $membership->role->canApprove(), 403);
+        abort_if($membership === null, 403);
+
+        $tenantId = $membership->tenant_id;
+        $canApprove = $user->hasPermissionInTenant($tenantId, \App\Enums\Permission::CollectionsApprove);
+
+        abort_unless($canApprove, 403);
     }
 
     public function clearFilters(): void
@@ -31,7 +37,12 @@ new #[Layout('layouts.app')] #[Title('Cartera por vendedor')] class extends Comp
         $user = auth()->user();
         $membership = $user->currentMembership();
 
-        abort_if($membership === null || ! $membership->role->canApprove(), 403);
+        abort_if($membership === null, 403);
+
+        $tenantId = $membership->tenant_id;
+        $canApprove = $user->hasPermissionInTenant($tenantId, \App\Enums\Permission::CollectionsApprove);
+
+        abort_unless($canApprove, 403);
 
         $tenant = $membership->tenant;
         $today = now($tenant?->timezone ?? config('app.timezone'))->toDateString();

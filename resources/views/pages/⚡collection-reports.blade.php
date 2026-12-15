@@ -5,6 +5,7 @@ use App\Actions\Export\RequestExport;
 use App\Enums\CollectionStatus;
 use App\Enums\ExportType;
 use App\Enums\PaymentMethod;
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\CollectionEvent;
 use App\Models\TenantUser;
@@ -145,6 +146,9 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
 
         abort_if($membership === null, 403);
 
+        $tenantId = $membership->tenant_id;
+        $isApprover = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+
         $query = app(CollectionQuery::class);
         $filters = $this->filters();
         $events = $query->filtered($user, $filters)->get();
@@ -210,7 +214,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                     ],
                 )
                 ->values(),
-            'sellers' => $membership->role->canApprove()
+            'sellers' => $isApprover
                 ? TenantUser::query()
                     ->with('user:id,name')
                     ->whereIn('role', [TenantRole::Seller, TenantRole::Collector])
@@ -258,7 +262,7 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
                 )
                 ->values()
                 ->all(),
-            'isApprover' => $membership->role->canApprove(),
+            'isApprover' => $isApprover,
             'statusOptions' => collect(CollectionStatus::cases())
                 ->map(
                     fn(CollectionStatus $status): array => [

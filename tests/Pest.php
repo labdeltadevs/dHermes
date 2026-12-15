@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Support\Permissions\TenantRoleSyncer;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 /*
@@ -83,9 +84,18 @@ function memberFor(
         'sales_rep_id' => $salesRep?->id,
     ]);
 
+    // Run sync to ensure Spatie roles/permissions are set up
+    app(TenantRoleSyncer::class)->syncMembership(
+        TenantUser::query()->where('tenant_id', $tenant->id)->where('user_id', $user->id)->firstOrFail()
+    );
+
     return $user;
 }
 
+/**
+ * Otorga un permiso adicional directo a un usuario (para tests).
+ * Mantiene compatibilidad con el nombre anterior.
+ */
 function grantAdditionalPermission(User $user, Tenant $tenant, Permission $permission): void
 {
     app(TenantRoleSyncer::class)->withTeam(
@@ -96,11 +106,46 @@ function grantAdditionalPermission(User $user, Tenant $tenant, Permission $permi
     );
 }
 
+/**
+ * Comprueba si un usuario tiene un permiso efectivo en una empresa.
+ */
 function allowsInTenant(User $user, Tenant $tenant, Permission $permission): bool
 {
     return app(TenantRoleSyncer::class)->withTeam($tenant->id, function () use ($user, $permission): bool {
         $user->unsetRelation('roles')->unsetRelation('permissions');
 
         return $user->can($permission->value);
+    });
+}
+
+/**
+ * Otorga un permiso a un rol en una empresa (para tests de matriz).
+ */
+function grantRolePermission(Tenant $tenant, TenantRole $role, Permission $permission): void
+{
+    app(TenantRoleSyncer::class)->withTeam($tenant->id, function () use ($role, $permission, $tenant): void {
+        $spatieRole = Role::query()
+            ->where('name', $role->value)
+            ->where('guard_name', 'web')
+            ->where('tenant_id', $tenant->id)
+            ->firstOrFail();
+
+        $spatieRole->givePermissionTo($permission->value);
+    });
+}
+
+/**
+ * Revoca un permiso de un rol en una empresa (para tests de matriz).
+ */
+function revokeRolePermission(Tenant $tenant, TenantRole $role, Permission $permission): void
+{
+    app(TenantRoleSyncer::class)->withTeam($tenant->id, function () use ($role, $permission, $tenant): void {
+        $spatieRole = Role::query()
+            ->where('name', $role->value)
+            ->where('guard_name', 'web')
+            ->where('tenant_id', $tenant->id)
+            ->firstOrFail();
+
+        $spatieRole->revokePermissionTo($permission->value);
     });
 }

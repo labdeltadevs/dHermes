@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\AuditEvent;
 use App\Models\Customer;
@@ -113,19 +114,25 @@ it('lets an admin assign and unassign customers in bulk', function () {
         ->and($scenario['otherCustomer']->fresh()->collector_user_id)->toBeNull();
 });
 
-it('forbids supervisors and outsiders from managing assignments', function () {
+it('forbids sellers from managing assignments', function () {
     $scenario = assignmentScenario();
-    $supervisor = memberFor($scenario['tenant'], TenantRole::Supervisor);
-
-    $this->actingAs($supervisor)
-        ->get(route('admin.assignments'))
-        ->assertForbidden();
-
     $outsider = memberFor($scenario['tenant'], TenantRole::Seller);
 
     $this->actingAs($outsider)
         ->get(route('admin.assignments'))
         ->assertForbidden();
+});
+
+it('lets supervisors manage assignments when granted the permission', function () {
+    $scenario = assignmentScenario();
+    $supervisor = memberFor($scenario['tenant'], TenantRole::Supervisor);
+
+    // Grant assignments.manage permission to Supervisor role
+    grantRolePermission($scenario['tenant'], TenantRole::Supervisor, Permission::AssignmentsManage);
+
+    $this->actingAs($supervisor)
+        ->get(route('admin.assignments'))
+        ->assertOk();
 });
 
 it('rejects collectors from another tenant', function () {

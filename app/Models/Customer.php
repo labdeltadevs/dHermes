@@ -77,6 +77,14 @@ class Customer extends Model
     }
 
     /**
+     * @return HasMany<ErpDeliveryNote, $this>
+     */
+    public function deliveryNotes(): HasMany
+    {
+        return $this->hasMany(ErpDeliveryNote::class);
+    }
+
+    /**
      * @return HasMany<Invoice, $this>
      */
     public function invoices(): HasMany

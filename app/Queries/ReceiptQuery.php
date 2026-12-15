@@ -2,6 +2,7 @@
 
 namespace App\Queries;
 
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\Receipt;
 use App\Models\ReceiptApplication;
@@ -26,17 +27,21 @@ final class ReceiptQuery
         $query = Receipt::query()
             ->where('cancelled', false);
 
+        $tenantId = $membership->tenant_id;
+        $canViewAll = $user->hasPermissionInTenant($tenantId, Permission::PortfolioViewAll);
+        $canApprove = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+
         if ($membership->role === TenantRole::Seller) {
             abort_if($membership->sales_rep_id === null, 403);
 
             $query->whereHas('applications.invoice', fn (Builder $invoice): Builder => $invoice
                 ->where('sales_rep_id', $membership->sales_rep_id));
         } elseif ($membership->role === TenantRole::Collector) {
-            if (! $user->canViewAllPortfolio($membership)) {
+            if (! $canViewAll) {
                 $query->whereHas('customer', fn (Builder $customer): Builder => $customer
                     ->where('collector_user_id', $user->id));
             }
-        } elseif (! $membership->role->canApprove()) {
+        } elseif (! $canApprove) {
             abort(403);
         }
 
@@ -64,7 +69,8 @@ final class ReceiptQuery
             });
         }
 
-        $isApprover = $user->currentMembership()?->role->canApprove() ?? false;
+        $isApprover = $user->currentMembership() !== null
+            && $user->hasPermissionInTenant($user->currentMembership()->tenant_id, Permission::CollectionsApprove);
 
         if ($isApprover && ($filters['sales_rep_id'] ?? '') !== '') {
             $query->whereHas('customer', fn (Builder $customer): Builder => $customer

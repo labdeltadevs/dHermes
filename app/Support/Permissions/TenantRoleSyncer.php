@@ -25,6 +25,10 @@ final class TenantRoleSyncer
 
     public function __construct(private readonly PermissionRegistrar $registrar) {}
 
+    /**
+     * Sincroniza catálogo global, roles por empresa y asignaciones de usuarios.
+     * No sobrescribe permisos de roles existentes (no destructivo).
+     */
     public function syncAll(): void
     {
         $this->ensureCatalog();
@@ -44,6 +48,10 @@ final class TenantRoleSyncer
         $this->registrar->forgetCachedPermissions();
     }
 
+    /**
+     * Sincroniza la membresía de un usuario con su rol Spatie y permisos adicionales.
+     * No revoca permisos adicionales válidos si el rol no cambió.
+     */
     public function syncMembership(TenantUser $membership): void
     {
         $user = User::query()->find($membership->user_id);
@@ -60,7 +68,7 @@ final class TenantRoleSyncer
 
                 if (! $membership->active) {
                     $user->syncRoles([]);
-                    $this->revokeAdditionalPermissions($user, $membership->role);
+                    $this->revokeAllUserPermissions($user);
 
                     return;
                 }
@@ -73,6 +81,9 @@ final class TenantRoleSyncer
         }
     }
 
+    /**
+     * Elimina la membresía: quita rol Spatie y todos los permisos directos del usuario en esa empresa.
+     */
     public function removeMembership(TenantUser $membership): void
     {
         $user = User::query()->find($membership->user_id);
@@ -82,10 +93,10 @@ final class TenantRoleSyncer
         }
 
         try {
-            $this->withTeam($membership->tenant_id, function () use ($user, $membership): void {
+            $this->withTeam($membership->tenant_id, function () use ($user): void {
                 $this->forgetRelations($user);
                 $user->syncRoles([]);
-                $this->revokeAdditionalPermissions($user, $membership->role);
+                $this->revokeAllUserPermissions($user);
             });
         } finally {
             $this->forgetRelations($user);
@@ -93,36 +104,26 @@ final class TenantRoleSyncer
     }
 
     /**
-     * Grant or revoke additional permissions based on the membership's role.
+     * Restablece un rol a sus permisos por defecto (destructivo, uso explícito).
      */
-    private function syncAdditionalPermissions(User $user, TenantUser $membership): void
+    public function resetRoleToDefaults(string $tenantId, TenantRole $role): void
     {
-        $additionalPermissions = $membership->role->additionalPermissions();
+        $this->withTeam($tenantId, function () use ($role, $tenantId): void {
+            $spatieRole = Role::query()->where('name', $role->value)
+                ->where('guard_name', self::GUARD)
+                ->where('tenant_id', $tenantId)
+                ->firstOrFail();
 
-        foreach (PermissionEnum::cases() as $permission) {
-            $hasPermission = in_array($permission, $additionalPermissions, true);
+            $spatieRole->syncPermissions($this->permissionNames($role->defaultPermissions()));
+        });
 
-            if ($hasPermission) {
-                // Permission is allowed for this role; keep if already granted, otherwise do nothing.
-                // We don't auto-grant; the admin must explicitly toggle it.
-                continue;
-            }
-
-            // Permission is no longer an additional permission for this role; revoke it.
-            $user->revokePermissionTo($permission->value);
-        }
+        $this->registrar->forgetCachedPermissions();
     }
 
     /**
-     * Revoke all additional permissions for the given role.
+     * Provisión de tenant: crea roles faltantes y les asigna permisos por defecto SOLO si son nuevos.
+     * No toca roles existentes.
      */
-    private function revokeAdditionalPermissions(User $user, TenantRole $role): void
-    {
-        foreach ($role->additionalPermissions() as $permission) {
-            $user->revokePermissionTo($permission->value);
-        }
-    }
-
     public function provisionTenant(string $tenantId): void
     {
         if (isset($this->preparedTenants[$tenantId])) {
@@ -139,12 +140,107 @@ final class TenantRoleSyncer
                     'tenant_id' => $tenantId,
                 ]);
 
-                $spatieRole->syncPermissions($this->permissionNames($role));
+                if ($spatieRole->wasRecentlyCreated) {
+                    $spatieRole->syncPermissions($this->permissionNames($role->defaultPermissions()));
+                }
             }
         });
 
         $this->preparedTenants[$tenantId] = true;
         $this->registrar->forgetCachedPermissions();
+    }
+
+    /**
+     * Asegura que todos los permisos del catálogo existan globalmente.
+     * Para permisos nuevos, los asigna una sola vez a sus roles por defecto en todas las empresas.
+     */
+    private function ensureCatalog(): void
+    {
+        if ($this->catalogReady) {
+            return;
+        }
+
+        $existingPermissions = PermissionModel::query()
+            ->where('guard_name', self::GUARD)
+            ->pluck('name')
+            ->all();
+
+        $newPermissions = [];
+
+        foreach (PermissionEnum::cases() as $permission) {
+            if (! in_array($permission->value, $existingPermissions, true)) {
+                PermissionModel::create([
+                    'name' => $permission->value,
+                    'guard_name' => self::GUARD,
+                ]);
+                $newPermissions[] = $permission;
+            }
+        }
+
+        if ($newPermissions !== []) {
+            foreach (Tenant::query()->get() as $tenant) {
+                $tenantId = $tenant->id;
+                $this->withTeam($tenantId, function () use ($newPermissions, $tenantId): void {
+                    foreach ($newPermissions as $permission) {
+                        foreach ($permission->defaultRoles() as $role) {
+                            $spatieRole = Role::query()->where('name', $role->value)
+                                ->where('guard_name', self::GUARD)
+                                ->where('tenant_id', $tenantId)
+                                ->first();
+
+                            if ($spatieRole !== null) {
+                                $spatieRole->givePermissionTo($permission->value);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        $this->catalogReady = true;
+    }
+
+    /**
+     * Sincroniza permisos adicionales del usuario según su rol.
+     * Solo revoca los que ya no son asignables para ese rol.
+     */
+    private function syncAdditionalPermissions(User $user, TenantUser $membership): void
+    {
+        $assignablePermissions = $this->assignablePermissionsForRole($membership->role);
+        $assignableValues = array_map(fn (PermissionEnum $p): string => $p->value, $assignablePermissions);
+
+        $currentUserPermissions = $user->getDirectPermissions()->pluck('name')->all();
+
+        foreach ($currentUserPermissions as $permValue) {
+            if (! in_array($permValue, $assignableValues, true)) {
+                $user->revokePermissionTo($permValue);
+            }
+        }
+    }
+
+    /**
+     * Permisos que pueden otorgarse directamente a un usuario con este rol.
+     *
+     * @return array<int, PermissionEnum>
+     */
+    private function assignablePermissionsForRole(TenantRole $role): array
+    {
+        return array_filter(PermissionEnum::cases(), function (PermissionEnum $permission) use ($role): bool {
+            return $permission->userAssignable()
+                && in_array($role, $permission->assignableRoles(), true);
+        });
+    }
+
+    /**
+     * Revoca todos los permisos directos del usuario en el team actual.
+     */
+    private function revokeAllUserPermissions(User $user): void
+    {
+        $permissions = $user->getDirectPermissions()->pluck('name')->all();
+
+        foreach ($permissions as $permValue) {
+            $user->revokePermissionTo($permValue);
+        }
     }
 
     /**
@@ -165,27 +261,15 @@ final class TenantRoleSyncer
         }
     }
 
-    private function ensureCatalog(): void
-    {
-        if ($this->catalogReady) {
-            return;
-        }
-
-        foreach (PermissionEnum::cases() as $permission) {
-            PermissionModel::findOrCreate($permission->value, self::GUARD);
-        }
-
-        $this->catalogReady = true;
-    }
-
     /**
+     * @param  array<int, PermissionEnum>  $permissions
      * @return array<int, string>
      */
-    private function permissionNames(TenantRole $role): array
+    private function permissionNames(array $permissions): array
     {
         return array_map(
             fn (PermissionEnum $permission): string => $permission->value,
-            $role->permissions(),
+            $permissions,
         );
     }
 

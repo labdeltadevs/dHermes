@@ -308,6 +308,12 @@
                 <div class="col"><span class="l">Voucher</span><span
                         class="v">{{ $subject->voucher_code ?? '—' }}</span></div>
             </div>
+            @if ($subject->deliveryNoteSummary())
+            <div class="line">
+                <span class="l">REMISIÓN:</span>
+                <span class="v left">{{ $subject->deliveryNoteSummary() }}</span>
+            </div>
+            @endif
             <div class="line">
                 <span class="l">Cliente:</span>
                 <span

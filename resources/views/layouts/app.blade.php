@@ -23,12 +23,13 @@
         $memberships = $user?->activeMemberships() ?? collect();
         $membership = $memberships->firstWhere('tenant_id', $user?->currentTenantId()) ?? $memberships->first();
         $canManageTenant = $user?->can(\App\Enums\Permission::UsersManage->value) ?? false;
+        $canManagePermissions = $user?->can(\App\Enums\Permission::PermissionsManage->value) ?? false;
         $canManageAssignments = $user?->can(\App\Enums\Permission::AssignmentsManage->value) ?? false;
         $canViewAudit = $user?->can('viewAny', \App\Models\AuditEvent::class) ?? false;
         $canViewVerificationCodes = $user?->can('viewAny', \App\Models\VerificationCode::class) ?? false;
         $isPlatformAdmin = $user?->is_platform_admin ?? false;
         $hasAdminAccess =
-            $canManageTenant || $canManageAssignments || $canViewAudit || $canViewVerificationCodes || $isPlatformAdmin;
+            $canManageTenant || $canManagePermissions || $canManageAssignments || $canViewAudit || $canViewVerificationCodes || $isPlatformAdmin;
     @endphp
 
     <a href="#contenido"
@@ -38,7 +39,7 @@
 
     <div x-data="{ accountOpen: false, adminOpen: false }" x-on:keydown.escape.window="accountOpen = false; adminOpen = false" class="min-h-dvh">
         <header
-            class="sticky top-0 z-30 border-b border-black/5 bg-white/80 backdrop-blur-xl backdrop-saturate-150 safe-top">
+            class="sticky top-0 z-30 border-b border-black/5 bg-white safe-top">
             <div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
                 <div class="flex min-w-0 flex-1 items-center gap-2 lg:gap-6">
                     <a href="{{ route('dashboard') }}" wire:navigate class="group flex shrink-0 items-center gap-2.5">
@@ -100,6 +101,7 @@
                                         </a>
                                     @endif
 
+                                    @if ($canManagePermissions)
                                         <a href="{{ route('admin.permissions') }}" wire:navigate
                                             x-on:click="adminOpen = false" wire:current="bg-brand-50 text-brand-800"
                                             class="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-ink-soft transition hover:bg-brand-50 hover:text-brand-800">
@@ -110,6 +112,7 @@
                                             </svg>
                                             Permisos
                                         </a>
+                                    @endif
 
                                     @if ($canManageAssignments)
                                         <a href="{{ route('admin.assignments') }}" wire:navigate
@@ -447,7 +450,9 @@
                                 </svg>
                                 Usuarios
                             </a>
+                        @endif
 
+                        @if ($canManagePermissions)
                             <a href="{{ route('admin.permissions') }}" wire:navigate
                                 class="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-ink-soft transition hover:bg-brand-50 hover:text-brand-800">
                                 <svg class="size-5 text-brand-600" fill="none" stroke="currentColor"

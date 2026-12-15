@@ -10,7 +10,9 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 
 /**
@@ -124,6 +126,23 @@ class Invoice extends Model
     public function applications(): HasMany
     {
         return $this->hasMany(ReceiptApplication::class);
+    }
+
+    /**
+     * @return HasOne<InvoiceDeliveryNote, $this>
+     */
+    public function deliveryNote(): HasOne
+    {
+        return $this->hasOne(InvoiceDeliveryNote::class);
+    }
+
+    /**
+     * @return BelongsToMany<ErpDeliveryNote, $this>
+     */
+    public function erpDeliveryNotes(): BelongsToMany
+    {
+        return $this->belongsToMany(ErpDeliveryNote::class, 'delivery_note_invoices')
+            ->withTimestamps();
     }
 
     /**

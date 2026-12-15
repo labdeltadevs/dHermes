@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Models\User;
+use App\Support\Permissions\TenantPermissionManager;
 use App\Support\Permissions\TenantRoleSyncer;
 use App\Support\Tenancy\CurrentTenant;
 use Carbon\CarbonImmutable;
@@ -25,6 +26,7 @@ class AppServiceProvider extends ServiceProvider
         ));
 
         $this->app->scoped(TenantRoleSyncer::class);
+        $this->app->scoped(TenantPermissionManager::class);
     }
 
     /**

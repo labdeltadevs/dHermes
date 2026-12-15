@@ -21,11 +21,12 @@ use Illuminate\Support\Carbon;
  * @property string $timezone
  * @property string $local_currency
  * @property bool $auto_accept_collections
+ * @property bool $requires_delivery_note
  * @property bool $active
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
-#[Fillable(['code', 'name', 'tax_id', 'timezone', 'local_currency', 'auto_accept_collections', 'active'])]
+#[Fillable(['code', 'name', 'tax_id', 'timezone', 'local_currency', 'auto_accept_collections', 'requires_delivery_note', 'active'])]
 #[ObservedBy(TenantObserver::class)]
 class Tenant extends Model
 {
@@ -41,6 +42,7 @@ class Tenant extends Model
         return [
             'active' => 'boolean',
             'auto_accept_collections' => 'boolean',
+            'requires_delivery_note' => 'boolean',
         ];
     }
 

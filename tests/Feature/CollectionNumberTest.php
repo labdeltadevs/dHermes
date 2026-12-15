@@ -50,7 +50,7 @@ function numberFlashPayload(array $overrides = []): array
 {
     return array_merge([
         'amount' => 50,
-        'flash_invoice_number' => 'FAC-NUM',
+        'flash_invoice_number' => '999',
         'flash_cardcode' => 'CLI-NUM',
         'flash_customer_name' => 'Cliente Numeración',
         'payment_method' => PaymentMethod::Cash,

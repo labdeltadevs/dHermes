@@ -4,9 +4,11 @@ use App\Actions\Collection\RegisterFlashCollection;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\Customer;
+use App\Models\ErpDeliveryNote;
 use App\Models\Tenant;
 use App\Models\TenantUser;
 use App\Models\User;
+use App\Queries\DeliveryNoteCatalogQuery;
 use App\Support\Collection\CardcodeNormalizer;
 use App\Support\Collection\DeliveredBy;
 use App\Support\Tenancy\CurrentTenant;
@@ -40,6 +42,13 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
     public string $notes = '';
 
     public string $voucherCode = '';
+
+    public string $deliveryNoteNumber = '';
+
+    /** @var list<array{number: string, customer_name: string, cardcode: string, doc_date: string|null, linked: bool}> */
+    public array $deliveryNoteSuggestions = [];
+
+    public string $deliveryNoteSource = '';
 
     public ?TemporaryUploadedFile $proof = null;
 
@@ -79,6 +88,81 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
     public function updatedFlashCardcode(): void
     {
         $this->lookupCustomer();
+        $this->refreshDeliveryNoteLookup();
+    }
+
+    public function updatedDeliveryNoteNumber(): void
+    {
+        $this->refreshDeliveryNoteLookup();
+    }
+
+    public function pickDeliveryNoteSuggestion(string $number): void
+    {
+        $this->deliveryNoteNumber = $number;
+        $this->deliveryNoteSuggestions = [];
+        $this->deliveryNoteSource = 'catalog';
+    }
+
+    private function refreshDeliveryNoteLookup(): void
+    {
+        $value = trim($this->deliveryNoteNumber);
+
+        if ($value === '') {
+            $this->deliveryNoteSuggestions = [];
+            $this->deliveryNoteSource = '';
+
+            return;
+        }
+
+        $user = auth()->user();
+        $tenantId = $user?->currentTenantId();
+
+        if ($tenantId === null || $tenantId === '') {
+            return;
+        }
+
+        $catalog = app(DeliveryNoteCatalogQuery::class);
+        $customerIds = $this->deliveryNoteCustomerIds((string) $tenantId);
+
+        $this->deliveryNoteSuggestions = $catalog
+            ->searchForCustomers((string) $tenantId, $value, $customerIds)
+            ->map(fn (ErpDeliveryNote $note): array => [
+                'number' => $note->number,
+                'customer_name' => $note->customer?->name ?? '',
+                'cardcode' => $note->customer?->cardcode ?? '',
+                'doc_date' => $note->doc_date?->format('d/m/Y'),
+                'linked' => false,
+            ])
+            ->values()
+            ->all();
+
+        $this->deliveryNoteSource = $catalog->findExact((string) $tenantId, $value, $customerIds) !== null ? 'catalog' : 'manual';
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function deliveryNoteCustomerIds(string $tenantId): array
+    {
+        $codes = $this->selectedCustomers !== []
+            ? array_map(fn (array $customer): string => CardcodeNormalizer::normalize((string) $customer['cardcode']), $this->selectedCustomers)
+            : CardcodeNormalizer::normalizeList($this->flashCardcode);
+
+        $codes = array_values(array_filter($codes, fn (string $code): bool => $code !== ''));
+
+        if ($codes === []) {
+            return [];
+        }
+
+        return Customer::query()
+            ->withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
+            ->get(['id', 'cardcode'])
+            ->filter(fn (Customer $customer): bool => in_array(CardcodeNormalizer::normalize((string) $customer->cardcode), $codes, true))
+            ->pluck('id')
+            ->map(fn (mixed $id): string => (string) $id)
+            ->values()
+            ->all();
     }
 
     public function lookupCustomer(): void
@@ -154,6 +238,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
         $this->syncCustomerName();
         $this->matchedCustomerName = null;
         $this->customerMatches = [];
+        $this->refreshDeliveryNoteLookup();
     }
 
     private function addSelectedCustomer(string $cardcode, string $name): void
@@ -186,6 +271,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
 
         $this->matchedCustomerName = $name !== '' ? $name : $this->matchedCustomerName;
         $this->syncCustomerName();
+        $this->refreshDeliveryNoteLookup();
     }
 
     private function syncCustomerName(): void
@@ -243,6 +329,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                 'collectedOn' => ['required', 'date', 'before_or_equal:today'],
                 'notes' => ['nullable', 'string', 'max:1000'],
                 'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+                'deliveryNoteNumber' => ['nullable', 'regex:/^\d{1,32}$/'],
                 'confirmed' => ['accepted'],
             ],
             [
@@ -254,12 +341,19 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                 'voucherCode.required' => 'El código de voucher es obligatorio para este método de pago.',
                 'collectedOn.before_or_equal' => 'La fecha de cobro no puede ser posterior a hoy.',
                 'confirmed.accepted' => 'Debes confirmar que la información es verdadera antes de registrar el cobro.',
+                'deliveryNoteNumber.regex' => 'La nota de remisión solo admite dígitos (1-32).',
             ],
         );
 
         $user = auth()->user();
 
         abort_if($user === null, 403);
+
+        $tenant = Tenant::query()->whereKey($user->currentTenantId())->firstOrFail();
+        if ($tenant->requires_delivery_note && $this->deliveryNoteNumber === '') {
+            $this->addError('deliveryNoteNumber', 'La nota de remisión es obligatoria para esta empresa.');
+            return;
+        }
 
         app(RegisterFlashCollection::class)->handle($user, [
             'amount' => $this->amount,
@@ -272,6 +366,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
             'notes' => $this->notes === '' ? null : $this->notes,
             'voucher_code' => $this->voucherCode === '' ? null : $this->voucherCode,
             'proof' => $this->proof,
+            'delivery_note_number' => $this->deliveryNoteNumber === '' ? null : $this->deliveryNoteNumber,
         ]);
 
         session()->flash('status', 'Cobro flash registrado correctamente.');
@@ -658,6 +753,49 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                     @error('delivered_by_user_id')
                         <p class="field-error mt-1.5">{{ $message }}</p>
                     @enderror
+                </div>
+
+                {{-- Nota de remisión --}}
+                <div class="min-w-0">
+                    <label for="flash-delivery-note" class="label">Nota de remisión</label>
+                    <div class="relative mt-1.5">
+                        <div
+                            class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-muted z-10">
+                            <svg class="size-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                                aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
+                            </svg>
+                        </div>
+                        <input id="flash-delivery-note" type="text" maxlength="32" inputmode="numeric"
+                            wire:model.live.debounce.300ms="deliveryNoteNumber" placeholder="Ej. 00100"
+                            class="input pl-10 min-h-[46px] rounded-xl transition duration-200 hover:border-brand-300 focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
+                    </div>
+                    @error('deliveryNoteNumber')
+                        <p class="field-error mt-1.5">{{ $message }}</p>
+                    @enderror
+                    @if (!empty($deliveryNoteSuggestions))
+                        <ul class="mt-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+                            @foreach ($deliveryNoteSuggestions as $suggestion)
+                                <li wire:key="flash-dn-suggestion-{{ $suggestion['number'] }}">
+                                    <button type="button" wire:click="pickDeliveryNoteSuggestion('{{ $suggestion['number'] }}')" class="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition hover:bg-brand-50">
+                                        <span><span class="font-semibold text-ink">{{ $suggestion['number'] }}</span> <span class="text-muted">{{ $suggestion['customer_name'] }} {{ $suggestion['doc_date'] ? '· '.$suggestion['doc_date'] : '' }}</span></span>
+                                    </button>
+                                </li>
+                            @endforeach
+                        </ul>
+                    @endif
+                    @if ($deliveryNoteSource === 'catalog')
+                        <p class="mt-1.5 text-[11px] font-medium text-emerald-700">Encontrada en ERP</p>
+                    @elseif ($deliveryNoteSource === 'manual' && $deliveryNoteNumber !== '')
+                        <p class="mt-1.5 text-[11px] text-muted">Manual: se guardará como nota escrita.</p>
+                    @endif
+                    @php
+                        $tenantRequiresNote = $tenant?->requires_delivery_note ?? false;
+                    @endphp
+                    @if ($tenantRequiresNote)
+                        <p class="mt-1 text-[11px] text-muted">Obligatorio para esta empresa.</p>
+                    @endif
                 </div>
 
                 {{-- Número de voucher --}}

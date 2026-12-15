@@ -8,6 +8,7 @@ use App\Actions\Cash\SubmitCashSession;
 use App\Enums\CashSessionStatus;
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\AuditEvent;
 use App\Models\CashSession;
@@ -40,8 +41,11 @@ it('opens a cash session for the seller', function () {
         ->and(AuditEvent::query()->where('action', 'cash_session.opened')->count())->toBe(1);
 });
 
-it('does not allow supervisors to open cash sessions', function () {
+it('does not allow supervisors to open cash sessions without the permission', function () {
     $scenario = cashScenario();
+
+    revokeRolePermission($scenario['tenant'], TenantRole::Supervisor, Permission::CashSessionsOperate);
+
     $this->actingAs($scenario['supervisor']);
 
     expect(fn () => app(OpenCashSession::class)->handle($scenario['supervisor'], ['currency' => 'BOB']))

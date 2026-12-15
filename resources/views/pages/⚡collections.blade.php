@@ -66,10 +66,13 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 
     public function openCreateModal(): void
     {
-        $membership = auth()->user()->currentMembership();
+        $user = auth()->user();
+        $membership = $user->currentMembership();
 
         abort_if($membership === null, 403);
-        abort_unless($membership->role->sells(), 403);
+
+        $tenantId = $membership->tenant_id;
+        abort_unless($user->hasPermissionInTenant($tenantId, Permission::CollectionsCreate), 403);
 
         $this->createInvoiceId = '';
         $this->feedback = '';
@@ -295,11 +298,12 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 
         abort_if($membership === null, 403);
 
+        $tenantId = $membership->tenant_id;
+        $isApprover = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+        $canCreate = $user->hasPermissionInTenant($tenantId, Permission::CollectionsCreate);
+        $canCreateFlash = $user->hasPermissionInTenant($tenantId, Permission::CollectionsCreateFlash);
         $query = app(CollectionQuery::class);
         $filters = $this->filters();
-        $isApprover = $membership->role->canApprove();
-        $canCreate = $membership->role->sells();
-        $canCreateFlash = $user->can(Permission::CollectionsCreateFlash->value);
         $actionEvent = $this->pendingActionEventId !== '' ? $query->for($user)->find($this->pendingActionEventId) : null;
         $cancelEvent = $this->cancelEventId !== '' ? $query->for($user)->find($this->cancelEventId) : null;
         $actionMode = $actionEvent?->status === CollectionStatus::Pending ? 'review' : 'docnum';

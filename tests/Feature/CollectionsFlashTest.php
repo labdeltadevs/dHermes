@@ -6,6 +6,7 @@ use App\Actions\Collection\RegisterFlashCollection;
 use App\Actions\Collection\RejectCollection;
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\AuditEvent;
 use App\Models\CollectionEvent;
@@ -34,7 +35,7 @@ function flashPayload(array $overrides = []): array
 {
     return array_merge([
         'amount' => 150.50,
-        'flash_invoice_number' => 'FAC-1001',
+        'flash_invoice_number' => '1001',
         'flash_cardcode' => 'CLI-001',
         'flash_customer_name' => 'Cliente Flotante',
         'payment_method' => PaymentMethod::Cash,
@@ -56,7 +57,7 @@ it('registers a pending flash collection without an invoice', function () {
         ->and($event->seller_user_id)->toBe($scenario['seller']->id)
         ->and((float) $event->amount)->toBe(150.5)
         ->and($event->currency)->toBe($scenario['tenant']->local_currency)
-        ->and($event->flash_invoice_number)->toBe('FAC-1001')
+        ->and($event->flash_invoice_number)->toBe('1001')
         ->and($event->flash_cardcode)->toBe('CLI001')
         ->and($event->flash_customer_name)->toBe('Cliente Flotante')
         ->and(Invoice::query()->count())->toBe(0);
@@ -64,7 +65,7 @@ it('registers a pending flash collection without an invoice', function () {
     $audit = AuditEvent::query()->where('action', 'collection.created')->firstOrFail();
 
     expect($audit->details['flash'])->toBeTrue()
-        ->and($audit->details['flash_invoice_number'])->toBe('FAC-1001')
+        ->and($audit->details['flash_invoice_number'])->toBe('1001')
         ->and($audit->details['currency'])->toBe($scenario['tenant']->local_currency);
 });
 
@@ -73,8 +74,8 @@ it('accepts a long list of invoices in a single flash collection', function () {
     $this->actingAs($scenario['seller']);
 
     $list = collect(range(1, 20))
-        ->map(fn (int $index): string => 'FAC-'.str_pad((string) $index, 4, '0', STR_PAD_LEFT))
-        ->implode(', ');
+        ->map(fn (int $index): string => str_pad((string) $index, 4, '0', STR_PAD_LEFT))
+        ->implode(',');
 
     $event = app(RegisterFlashCollection::class)->handle(
         $scenario['seller'],
@@ -89,7 +90,9 @@ it('accepts a flash invoice number longer than the previous 255 character limit'
     $scenario = flashScenario();
     $this->actingAs($scenario['seller']);
 
-    $number = rtrim(str_repeat('FAC-0001, ', 60), ', ');
+    $number = collect(range(1, 100))
+        ->map(fn (int $index): string => str_pad((string) $index, 4, '0', STR_PAD_LEFT))
+        ->implode(',');
 
     $event = app(RegisterFlashCollection::class)->handle(
         $scenario['seller'],
@@ -106,7 +109,7 @@ it('rejects a flash invoice number over 1000 characters', function () {
 
     expect(fn () => app(RegisterFlashCollection::class)->handle(
         $scenario['seller'],
-        flashPayload(['flash_invoice_number' => str_repeat('F', 1001)]),
+        flashPayload(['flash_invoice_number' => str_repeat('1', 1001)]),
     ))->toThrow(ValidationException::class);
 
     expect(CollectionEvent::query()->count())->toBe(0);
@@ -238,7 +241,7 @@ it('registers a flash collection from the page', function () {
         ->assertOk()
         ->assertSee($scenario['tenant']->local_currency)
         ->set('amount', '99.90')
-        ->set('flashInvoiceNumber', 'FAC-2002')
+        ->set('flashInvoiceNumber', '2002')
         ->set('flashCardcode', 'CLI-002')
         ->set('flashCustomerName', 'Cliente Nuevo')
         ->set('paymentMethod', PaymentMethod::Cash->value)
@@ -248,7 +251,7 @@ it('registers a flash collection from the page', function () {
         ->assertHasNoErrors()
         ->assertRedirect(route('collections.index'));
 
-    $event = CollectionEvent::query()->where('flash_invoice_number', 'FAC-2002')->first();
+    $event = CollectionEvent::query()->where('flash_invoice_number', '2002')->first();
 
     expect($event)->not->toBeNull()
         ->and($event->invoice_id)->toBeNull()
@@ -261,7 +264,7 @@ it('validates the confirmation checkbox on the flash page', function () {
 
     Livewire::test('pages::collection-flash')
         ->set('amount', '10')
-        ->set('flashInvoiceNumber', 'FAC-3003')
+        ->set('flashInvoiceNumber', '3003')
         ->set('flashCardcode', 'CLI-003')
         ->set('flashCustomerName', 'Cliente Sin Confirmar')
         ->set('collectedOn', now()->toDateString())
@@ -383,14 +386,14 @@ it('saves multiple selected customer codes with their concatenated names', funct
         ->set('flashCardcode', 'C200')
         ->call('selectMatch', 'C-2002')
         ->set('amount', '25')
-        ->set('flashInvoiceNumber', 'FAC-5005')
+        ->set('flashInvoiceNumber', '5005')
         ->set('paymentMethod', PaymentMethod::Cash->value)
         ->set('collectedOn', now()->toDateString())
         ->set('confirmed', true)
         ->call('save')
         ->assertHasNoErrors();
 
-    $event = CollectionEvent::query()->where('flash_invoice_number', 'FAC-5005')->firstOrFail();
+    $event = CollectionEvent::query()->where('flash_invoice_number', '5005')->firstOrFail();
 
     expect($event->flash_cardcode)->toBe('C2001,C2002')
         ->and($event->flash_customer_name)->toBe('Cliente Uno, Cliente Dos');
@@ -468,7 +471,7 @@ it('saves the normalized customer code from the flash page', function () {
 
     Livewire::test('pages::collection-flash')
         ->set('amount', '25')
-        ->set('flashInvoiceNumber', 'FAC-4004')
+        ->set('flashInvoiceNumber', '4004')
         ->set('flashCardcode', ' cli 004 ')
         ->set('flashCustomerName', 'Cliente Normalizado')
         ->set('paymentMethod', PaymentMethod::Cash->value)
@@ -477,7 +480,7 @@ it('saves the normalized customer code from the flash page', function () {
         ->call('save')
         ->assertHasNoErrors();
 
-    $event = CollectionEvent::query()->where('flash_invoice_number', 'FAC-4004')->firstOrFail();
+    $event = CollectionEvent::query()->where('flash_invoice_number', '4004')->firstOrFail();
 
     expect($event->flash_cardcode)->toBe('CLI004');
 });
@@ -488,7 +491,7 @@ it('lists and searches flash collections by their declared invoice and customer'
     CollectionEvent::factory()->flash()->create([
         'tenant_id' => $scenario['tenant']->id,
         'seller_user_id' => $scenario['seller']->id,
-        'flash_invoice_number' => 'FAC-7777',
+        'flash_invoice_number' => '7777',
         'flash_cardcode' => 'CLI-777',
         'flash_customer_name' => 'Cliente Flash',
     ]);
@@ -496,12 +499,12 @@ it('lists and searches flash collections by their declared invoice and customer'
     $this->actingAs($scenario['supervisor']);
 
     Livewire::test('pages::collections')
-        ->assertSee('FAC-7777')
+        ->assertSee('7777')
         ->assertSee('Cliente Flash')
         ->set('search', 'Cliente Flash')
-        ->assertSee('FAC-7777')
+        ->assertSee('7777')
         ->set('search', 'CLI-777')
-        ->assertSee('FAC-7777');
+        ->assertSee('7777');
 });
 
 it('allows reusing a voucher code from a cancelled flash collection', function () {
@@ -579,4 +582,57 @@ it('still rejects a voucher code from a pending or accepted flash collection', f
         $scenario['seller'],
         flashPayload(['payment_method' => PaymentMethod::DepositTransfer, 'voucher_code' => 'FLASH-ACTIVE-1']),
     ))->toThrow(ValidationException::class);
+});
+
+it('allows a supervisor with the flash permission role to open and use the flash page', function () {
+    $scenario = flashScenario();
+
+    // Conceder el permiso al rol Supervisor desde la matriz
+    grantRolePermission($scenario['tenant'], TenantRole::Supervisor, Permission::CollectionsCreateFlash);
+
+    $this->actingAs($scenario['supervisor']);
+
+    $this->withoutVite()
+        ->get(route('collections.flash'))
+        ->assertOk();
+
+    $event = app(RegisterFlashCollection::class)->handle($scenario['supervisor'], flashPayload());
+
+    expect($event->status)->toBe(CollectionStatus::Pending)
+        ->and($event->isFlash())->toBeTrue();
+});
+
+it('allows a supervisor with the flash permission granted directly to the user', function () {
+    $scenario = flashScenario();
+
+    // Conceder el permiso directamente al usuario supervisor
+    grantAdditionalPermission($scenario['supervisor'], $scenario['tenant'], Permission::CollectionsCreateFlash);
+
+    $this->actingAs($scenario['supervisor']);
+
+    $this->withoutVite()
+        ->get(route('collections.flash'))
+        ->assertOk();
+
+    $event = app(RegisterFlashCollection::class)->handle($scenario['supervisor'], flashPayload());
+
+    expect($event->status)->toBe(CollectionStatus::Pending)
+        ->and($event->isFlash())->toBeTrue();
+});
+
+it('forbids admin without the flash permission by default', function () {
+    $scenario = flashScenario();
+    $admin = memberFor($scenario['tenant'], TenantRole::Admin);
+
+    // Admin no tiene collections.create.flash por defecto
+    expect(allowsInTenant($admin, $scenario['tenant'], Permission::CollectionsCreateFlash))->toBeFalse();
+
+    $this->actingAs($admin);
+
+    $this->withoutVite()
+        ->get(route('collections.flash'))
+        ->assertForbidden();
+
+    expect(fn () => app(RegisterFlashCollection::class)->handle($admin, flashPayload()))
+        ->toThrow(AuthorizationException::class);
 });

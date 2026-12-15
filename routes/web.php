@@ -92,11 +92,11 @@ Route::livewire('/admin/asignaciones', 'pages::admin.assignments')
     ->name('admin.assignments');
 
 Route::livewire('/admin/permisos', 'pages::admin.permissions')
-    ->middleware(['auth', 'can:users.manage'])
+    ->middleware(['auth', 'can:permissions.manage'])
     ->name('admin.permissions');
 
 Route::livewire('/admin/auditoria', 'pages::admin.audit')
-    ->middleware(['auth', 'can:viewAny,App\Models\AuditEvent'])
+    ->middleware(['auth', 'can:audit.view'])
     ->name('admin.audit');
 
 Route::livewire('/admin/comprobantes', 'pages::admin.verification-codes')

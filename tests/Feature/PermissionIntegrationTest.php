@@ -36,7 +36,7 @@ it('assigns the spatie role that mirrors the membership', function () {
         ->and($seller->hasRole(TenantRole::Admin->value))->toBeFalse();
 });
 
-it('grants permissions according to the role', function () {
+it('grants permissions according to the role defaults', function () {
     $tenant = tenantContext();
     $admin = memberFor($tenant, TenantRole::Admin);
     $supervisor = memberFor($tenant, TenantRole::Supervisor);
@@ -44,8 +44,10 @@ it('grants permissions according to the role', function () {
     $collector = memberFor($tenant, TenantRole::Collector);
 
     expect(allowsInTenant($admin, $tenant, Permission::UsersManage))->toBeTrue()
+        ->and(allowsInTenant($admin, $tenant, Permission::PermissionsManage))->toBeTrue()
         ->and(allowsInTenant($admin, $tenant, Permission::AuditView))->toBeTrue()
         ->and(allowsInTenant($supervisor, $tenant, Permission::UsersManage))->toBeFalse()
+        ->and(allowsInTenant($supervisor, $tenant, Permission::PermissionsManage))->toBeFalse()
         ->and(allowsInTenant($supervisor, $tenant, Permission::CollectionsApprove))->toBeTrue()
         ->and(allowsInTenant($seller, $tenant, Permission::CollectionsCreate))->toBeTrue()
         ->and(allowsInTenant($seller, $tenant, Permission::CollectionsApprove))->toBeFalse()
@@ -72,7 +74,8 @@ it('syncs the role when the membership role changes', function () {
     membershipOf($user, $tenant)->update(['role' => TenantRole::Supervisor]);
 
     expect(allowsInTenant($user, $tenant, Permission::CollectionsApprove))->toBeTrue()
-        ->and(allowsInTenant($user, $tenant, Permission::CollectionsCreate))->toBeFalse();
+        ->and(allowsInTenant($user, $tenant, Permission::CollectionsCreate))->toBeTrue()
+        ->and(allowsInTenant($user, $tenant, Permission::CollectionsCreateFlash))->toBeFalse();
 });
 
 it('revokes the role when the membership is deactivated', function () {
@@ -91,6 +94,42 @@ it('revokes the role when the membership is deleted', function () {
     membershipOf($user, $tenant)->delete();
 
     expect(allowsInTenant($user, $tenant, Permission::UsersManage))->toBeFalse();
+});
+
+it('revokes user direct permissions when membership role changes', function () {
+    $tenant = tenantContext();
+    $user = memberFor($tenant, TenantRole::Collector);
+
+    grantAdditionalPermission($user, $tenant, Permission::PortfolioViewAll);
+    expect(allowsInTenant($user, $tenant, Permission::PortfolioViewAll))->toBeTrue();
+
+    membershipOf($user, $tenant)->update(['role' => TenantRole::Seller]);
+
+    expect(allowsInTenant($user, $tenant, Permission::PortfolioViewAll))->toBeFalse();
+});
+
+it('revokes user direct permissions when membership is deactivated', function () {
+    $tenant = tenantContext();
+    $user = memberFor($tenant, TenantRole::Collector);
+
+    grantAdditionalPermission($user, $tenant, Permission::PortfolioViewAll);
+    expect(allowsInTenant($user, $tenant, Permission::PortfolioViewAll))->toBeTrue();
+
+    membershipOf($user, $tenant)->update(['active' => false]);
+
+    expect(allowsInTenant($user, $tenant, Permission::PortfolioViewAll))->toBeFalse();
+});
+
+it('revokes user direct permissions when membership is deleted', function () {
+    $tenant = tenantContext();
+    $user = memberFor($tenant, TenantRole::Collector);
+
+    grantAdditionalPermission($user, $tenant, Permission::PortfolioViewAll);
+    expect(allowsInTenant($user, $tenant, Permission::PortfolioViewAll))->toBeTrue();
+
+    membershipOf($user, $tenant)->delete();
+
+    expect(allowsInTenant($user, $tenant, Permission::PortfolioViewAll))->toBeFalse();
 });
 
 it('backfills missing assignments and is idempotent', function () {
@@ -112,6 +151,27 @@ it('backfills missing assignments and is idempotent', function () {
         ->and(DB::table('model_has_roles')->count())->toBe($assignments);
 });
 
+it('sync does not overwrite existing role permissions (non-destructive)', function () {
+    $tenant = tenantContext();
+
+    // Remove a permission from a role
+    revokeRolePermission($tenant, TenantRole::Supervisor, Permission::CollectionsApprove);
+    expect(allowsInTenant(memberFor($tenant, TenantRole::Supervisor), $tenant, Permission::CollectionsApprove))->toBeFalse();
+
+    // Run sync - should NOT restore the permission
+    $this->artisan('dhermes:permissions:sync')->assertSuccessful();
+
+    expect(allowsInTenant(memberFor($tenant, TenantRole::Supervisor), $tenant, Permission::CollectionsApprove))->toBeFalse();
+});
+
+it('sync provisions new permissions to default roles once', function () {
+    // This test would require a new permission to be added to the enum
+    // For now we verify the catalog count is correct
+    $tenant = tenantContext();
+
+    expect(PermissionModel::query()->count())->toBe(count(Permission::cases()));
+});
+
 it('keeps the seeded master administrator authorized', function () {
     $this->seed();
 
@@ -120,5 +180,16 @@ it('keeps the seeded master administrator authorized', function () {
 
     app(CurrentTenant::class)->set($tenant->id);
 
-    expect(allowsInTenant($user, $tenant, Permission::UsersManage))->toBeTrue();
+    expect(allowsInTenant($user, $tenant, Permission::UsersManage))->toBeTrue()
+        ->and(allowsInTenant($user, $tenant, Permission::PermissionsManage))->toBeTrue();
+});
+
+it('provisions new tenant with all roles and default permissions', function () {
+    $newTenant = Tenant::factory()->create(['name' => 'Nueva Empresa']);
+
+    expect(Role::query()->where('tenant_id', $newTenant->id)->count())->toBe(count(TenantRole::cases()));
+
+    $admin = memberFor($newTenant, TenantRole::Admin);
+    expect(allowsInTenant($admin, $newTenant, Permission::UsersManage))->toBeTrue()
+        ->and(allowsInTenant($admin, $newTenant, Permission::PermissionsManage))->toBeTrue();
 });

@@ -28,7 +28,7 @@ final class RegisterCollectionBatch
      *
      * @param  list<string>  $invoiceIds
      * @param  array<string, array{payment_method?: mixed, voucher_code?: mixed, local_amount?: mixed, proof?: mixed, amount?: mixed, expected_total?: mixed}>  $paymentsByCustomer
-     * @param  array{currency?: mixed, delivered_by_user_id?: mixed, collected_on?: mixed, notes?: mixed}  $data
+     * @param  array{currency?: mixed, delivered_by_user_id?: mixed, collected_on?: mixed, notes?: mixed, delivery_notes?: array<string, string>}  $data
      * @return list<CollectionEvent>
      */
     public function handle(User $seller, array $invoiceIds, array $paymentsByCustomer, array $data): array
@@ -60,10 +60,12 @@ final class RegisterCollectionBatch
         $this->assertPaymentsCoverGroups($paymentsByCustomer, $customerIds);
         $this->assertVouchersAreAvailable($tenantId, $paymentsByCustomer);
 
+        $deliveryNotes = $data['delivery_notes'] ?? [];
+
         $created = [];
 
         try {
-            return DB::transaction(function () use ($seller, $groups, $customerIds, $paymentsByCustomer, $data, &$created): array {
+            return DB::transaction(function () use ($seller, $groups, $customerIds, $paymentsByCustomer, $data, $deliveryNotes, &$created): array {
                 $events = [];
                 /** @var array<string, int> $voucherCounters */
                 $voucherCounters = [];
@@ -87,6 +89,20 @@ final class RegisterCollectionBatch
 
                     $expectedTotal = $this->expectedTotal($payment);
 
+                    $groupInvoiceIds = [];
+
+                    foreach ($group as $groupInvoice) {
+                        $groupInvoiceIds[] = $groupInvoice->id;
+                    }
+
+                    // Filtrar notas de remisión para las facturas de este grupo
+                    $groupDeliveryNotes = [];
+                    foreach ($groupInvoiceIds as $invoiceId) {
+                        if (isset($deliveryNotes[$invoiceId])) {
+                            $groupDeliveryNotes[$invoiceId] = $deliveryNotes[$invoiceId];
+                        }
+                    }
+
                     $payload = [
                         'currency' => $data['currency'] ?? $group->first()->currency,
                         'local_amount' => $payment['local_amount'] ?? null,
@@ -98,6 +114,7 @@ final class RegisterCollectionBatch
                         'voucher_item' => $voucherItem,
                         'proof' => $payment['proof'] ?? null,
                         'kind' => CollectionKind::Full->value,
+                        'delivery_notes' => $groupDeliveryNotes,
                     ];
 
                     if ($group->count() === 1) {
@@ -106,12 +123,6 @@ final class RegisterCollectionBatch
                             ?? $group->first()->balance;
                     } else {
                         $payload['expected_total'] = $expectedTotal ?? $total;
-                    }
-
-                    $groupInvoiceIds = [];
-
-                    foreach ($group as $groupInvoice) {
-                        $groupInvoiceIds[] = $groupInvoice->id;
                     }
 
                     $events[] = app(RegisterCollectionBlock::class)->handle(

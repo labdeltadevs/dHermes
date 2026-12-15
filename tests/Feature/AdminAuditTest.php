@@ -55,6 +55,7 @@ it('lets admins and supervisors view the audit log', function () {
         ->assertSee('Ver detalles');
 
     $this->actingAs($scenario['supervisor']);
+    app(CurrentTenant::class)->set($scenario['tenant']->id);
 
     Livewire::test('pages::admin.audit')
         ->assertOk()

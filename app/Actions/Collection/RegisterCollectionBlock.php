@@ -7,6 +7,7 @@ use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\Invoice;
+use App\Models\InvoiceDeliveryNote;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Queries\PendingCollectionQuery;
@@ -14,6 +15,7 @@ use App\Support\Audit\AuditLogger;
 use App\Support\Collection\CollectionNumberAllocator;
 use App\Support\Collection\CollectionProofStorage;
 use App\Support\Collection\DeliveredBy;
+use App\Support\Collection\DeliveryNote;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -48,6 +50,9 @@ final class RegisterCollectionBlock
 
         $proof = $data['proof'] ?? null;
 
+        // Validación de notas de remisión (array opcional, clave = invoice_id)
+        $deliveryNotesRaw = $data['delivery_notes'] ?? [];
+
         $validated = Validator::make($data, [
             'amount' => ['nullable', 'numeric', 'gt:0'],
             'expected_total' => ['nullable', 'numeric', 'gt:0'],
@@ -70,7 +75,11 @@ final class RegisterCollectionBlock
                         ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'delivery_notes' => ['nullable', 'array'],
+            'delivery_notes.*' => DeliveryNote::rule(),
         ])->validate();
+
+        $deliveryNotes = array_map(fn ($v) => DeliveryNote::normalize($v), $deliveryNotesRaw);
 
         $paymentMethod = $validated['payment_method'] instanceof PaymentMethod
             ? $validated['payment_method']
@@ -170,6 +179,26 @@ final class RegisterCollectionBlock
         $tenant = Tenant::query()->whereKey($tenantId)->firstOrFail();
         $autoAccept = (bool) $tenant->auto_accept_collections;
 
+        // Validar obligatoriedad de notas de remisión
+        if (DeliveryNote::requires($tenant)) {
+            foreach ($normalizedIds as $invoiceId) {
+                $note = $deliveryNotes[$invoiceId] ?? null;
+                if ($note === null || $note === '') {
+                    throw ValidationException::withMessages([
+                        "delivery_notes.{$invoiceId}" => DeliveryNote::errorForRequirement(),
+                    ]);
+                }
+            }
+        }
+
+        // Validar que no se repita el mismo número en el mismo cobro
+        $notesInThisBlock = array_filter($deliveryNotes, fn ($v) => $v !== null && $v !== '');
+        if (count($notesInThisBlock) !== count(array_unique($notesInThisBlock))) {
+            throw ValidationException::withMessages([
+                'delivery_notes' => 'No repitas la misma nota de remisión en varias facturas del mismo cobro.',
+            ]);
+        }
+
         $singleAmount = isset($validated['amount']) && $validated['amount'] !== ''
             ? $this->moneyString($validated['amount'])
             : null;
@@ -182,7 +211,7 @@ final class RegisterCollectionBlock
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $tenant, $tenantId, $invoices, $normalizedIds, $isBlock, $singleAmount, $kind, $paymentMethod, $currency, $deliveredById, $voucherCode, $voucherItem, $validated, $autoAccept, $proof, $storage, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $tenant, $tenantId, $invoices, $normalizedIds, $isBlock, $singleAmount, $kind, $paymentMethod, $currency, $deliveredById, $voucherCode, $voucherItem, $validated, $autoAccept, $proof, $storage, $deliveryNotes, &$storedPath): CollectionEvent {
                 $lockedById = Invoice::query()
                     ->withoutGlobalScope('tenant')
                     ->where('tenant_id', $tenantId)
@@ -275,13 +304,74 @@ final class RegisterCollectionBlock
                     'voucher_item' => $voucherItem,
                 ]);
 
+                // Procesar notas de remisión: crear/actualizar invoice_delivery_notes y obtener IDs
+                $deliveryNoteData = []; // invoice_id => [id, number]
+                $auditDeliveryNotes = [];
+
+                foreach ($normalizedIds as $invoiceId) {
+                    $note = $deliveryNotes[$invoiceId] ?? null;
+                    $auditDeliveryNotes[$invoiceId] = $note;
+
+                    if ($note !== null && $note !== '') {
+                        // Validar unicidad global (excepto facturas de este cobro)
+                        DeliveryNote::assertUniqueNumber($tenantId, $note, $invoiceId);
+
+                        $existing = InvoiceDeliveryNote::query()
+                            ->where('tenant_id', $tenantId)
+                            ->where('invoice_id', $invoiceId)
+                            ->first();
+
+                        if ($existing) {
+                            // Corrección libre: actualizar nota existente
+                            $oldNumber = $existing->number;
+                            $existing->update([
+                                'number' => $note,
+                                'created_by_user_id' => $seller->id,
+                            ]);
+
+                            app(AuditLogger::class)->record(
+                                $tenantId,
+                                'invoice_delivery_note.updated',
+                                InvoiceDeliveryNote::class,
+                                $existing->id,
+                                ['old_number' => $oldNumber, 'new_number' => $note, 'invoice_id' => $invoiceId],
+                                $seller,
+                            );
+
+                            $deliveryNoteData[$invoiceId] = ['id' => $existing->id, 'number' => $note];
+                        } else {
+                            // Nueva nota
+                            $created = InvoiceDeliveryNote::create([
+                                'tenant_id' => $tenantId,
+                                'invoice_id' => $invoiceId,
+                                'number' => $note,
+                                'created_by_user_id' => $seller->id,
+                            ]);
+
+                            app(AuditLogger::class)->record(
+                                $tenantId,
+                                'invoice_delivery_note.created',
+                                InvoiceDeliveryNote::class,
+                                $created->id,
+                                ['invoice_id' => $invoiceId, 'number' => $note],
+                                $seller,
+                            );
+
+                            $deliveryNoteData[$invoiceId] = ['id' => $created->id, 'number' => $note];
+                        }
+                    }
+                }
+
                 $lineRows = [];
                 $position = 1;
 
                 foreach ($invoices as $invoice) {
+                    $dnote = $deliveryNoteData[$invoice->id] ?? null;
                     $lineRows[] = [
                         'tenant_id' => $tenantId,
                         'invoice_id' => $invoice->id,
+                        'delivery_note_id' => $dnote['id'] ?? null,
+                        'delivery_note_number' => $dnote['number'] ?? null,
                         'amount' => $lineAmounts[$invoice->id],
                         'position' => $position++,
                     ];
@@ -312,6 +402,7 @@ final class RegisterCollectionBlock
                         'voucher_code' => $collectionEvent->voucher_code,
                         'has_proof' => $collectionEvent->proof_path !== null,
                         'auto_accepted' => $autoAccept,
+                        'delivery_notes' => $auditDeliveryNotes,
                     ],
                     $seller,
                 );

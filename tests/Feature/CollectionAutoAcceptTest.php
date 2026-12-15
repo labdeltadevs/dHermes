@@ -81,7 +81,7 @@ it('accepts a flash collection automatically when the tenant enables it', functi
 
     $event = app(RegisterFlashCollection::class)->handle($scenario['seller'], [
         'amount' => 50,
-        'flash_invoice_number' => 'F-AUTO',
+        'flash_invoice_number' => '1',
         'flash_cardcode' => 'C-AUTO',
         'flash_customer_name' => 'Cliente Auto',
         'payment_method' => PaymentMethod::Cash,

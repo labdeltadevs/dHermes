@@ -4,6 +4,7 @@ namespace App\Queries;
 
 use App\Enums\CashSessionStatus;
 use App\Enums\CollectionStatus;
+use App\Enums\Permission;
 use App\Models\CashSession;
 use App\Models\CollectionEvent;
 use App\Models\User;
@@ -26,11 +27,15 @@ final class CashSessionQuery
 
         Gate::forUser($user)->authorize('viewAny', CashSession::class);
 
-        if (! $membership->role->canApprove() && ! $membership->role->sells()) {
+        $tenantId = $membership->tenant_id;
+        $canApprove = $user->hasPermissionInTenant($tenantId, Permission::CashSessionsApprove);
+        $canOperate = $user->hasPermissionInTenant($tenantId, Permission::CashSessionsOperate);
+
+        if (! $canApprove && ! $canOperate) {
             abort(403);
         }
 
-        if ($membership->role->sells()) {
+        if ($canOperate && ! $canApprove) {
             $query->where('seller_user_id', $user->id);
         }
 
@@ -57,7 +62,10 @@ final class CashSessionQuery
             $query->where('status', $status);
         }
 
-        if (($filters['seller_user_id'] ?? '') !== '' && $this->isApprover($user)) {
+        $tenantId = $user->currentMembership()?->tenant_id;
+        $canApprove = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CashSessionsApprove);
+
+        if (($filters['seller_user_id'] ?? '') !== '' && $canApprove) {
             $query->where('seller_user_id', $filters['seller_user_id']);
         }
 
@@ -140,10 +148,5 @@ final class CashSessionQuery
             ->where('currency', strtoupper($currency))
             ->where('status', CashSessionStatus::Open)
             ->first();
-    }
-
-    private function isApprover(User $user): bool
-    {
-        return $user->currentMembership()?->role->canApprove() ?? false;
     }
 }

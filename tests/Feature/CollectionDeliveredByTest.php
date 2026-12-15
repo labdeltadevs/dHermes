@@ -142,7 +142,7 @@ it('registers a flash collection with a same-city deliverer', function () {
 
     $event = app(RegisterFlashCollection::class)->handle($scenario['seller'], [
         'amount' => 75,
-        'flash_invoice_number' => 'DLV-FLASH-1',
+        'flash_invoice_number' => '1',
         'flash_cardcode' => 'C-DLV-01',
         'flash_customer_name' => 'Cliente Entrega',
         'payment_method' => PaymentMethod::Qr->value,
@@ -163,7 +163,7 @@ it('rejects a flash deliverer from another city', function () {
 
     expect(fn () => app(RegisterFlashCollection::class)->handle($scenario['seller'], [
         'amount' => 75,
-        'flash_invoice_number' => 'DLV-FLASH-2',
+        'flash_invoice_number' => '2',
         'flash_cardcode' => 'C-DLV-01',
         'flash_customer_name' => 'Cliente Entrega',
         'payment_method' => PaymentMethod::Qr->value,

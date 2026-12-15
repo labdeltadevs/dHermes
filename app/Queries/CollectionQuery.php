@@ -4,6 +4,7 @@ namespace App\Queries;
 
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\CollectionEvent;
 use App\Models\TenantUser;
@@ -32,9 +33,13 @@ final class CollectionQuery
             'reviewedBy:id,name',
         ]);
 
-        if ($membership->role === TenantRole::Seller || $membership->role === TenantRole::Collector) {
+        $tenantId = $membership->tenant_id;
+        $canApprove = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
+        $isSeller = in_array($membership->role, [TenantRole::Seller, TenantRole::Collector], true);
+
+        if ($isSeller && ! $canApprove) {
             $query->where('seller_user_id', $user->id);
-        } elseif (! $membership->role->canApprove()) {
+        } elseif (! $canApprove) {
             abort(403);
         }
 
@@ -92,17 +97,18 @@ final class CollectionQuery
             $query->whereIn('status', $statuses);
         }
 
-        $isApprover = $user->currentMembership()?->role->canApprove() ?? false;
+        $tenantId = $user->currentMembership()?->tenant_id;
+        $canApprove = $tenantId !== null && $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
 
         $sellers = $this->values($filters['seller_user_id'] ?? '');
 
-        if ($isApprover && $sellers !== []) {
+        if ($canApprove && $sellers !== []) {
             $query->whereIn('seller_user_id', $sellers);
         }
 
         $cities = $this->values($filters['city'] ?? '');
 
-        if ($isApprover && $cities !== []) {
+        if ($canApprove && $cities !== []) {
             $usersInCities = TenantUser::query()
                 ->whereIn('city', $cities)
                 ->pluck('user_id')

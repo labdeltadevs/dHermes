@@ -48,6 +48,7 @@ use Illuminate\Support\Collection;
  * @property string|null $proof_original_name
  * @property string|null $proof_mime_type
  * @property int|null $proof_size
+ * @property string|null $delivery_note_number
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -81,6 +82,7 @@ use Illuminate\Support\Collection;
     'proof_original_name',
     'proof_mime_type',
     'proof_size',
+    'delivery_note_number',
 ])]
 class CollectionEvent extends Model implements Verifiable
 {
@@ -231,6 +233,59 @@ class CollectionEvent extends Model implements Verifiable
         }
 
         return $this->invoiceLines()->with('invoice:id,number,num_at_card,docentry')->get();
+    }
+
+    /**
+     * Resumen de notas de remisión para visualización.
+     * - Flash: delivery_note_number del evento.
+     * - Single/bloque: notas únicas de las líneas (con respaldo al snapshot).
+     */
+    public function deliveryNoteSummary(): string
+    {
+        if ($this->isFlash()) {
+            return (string) ($this->delivery_note_number ?? '');
+        }
+
+        $lines = $this->invoiceLinesForDisplay();
+
+        if ($lines->isEmpty()) {
+            return '';
+        }
+
+        $notes = $lines
+            ->map(fn (CollectionEventInvoice $line): string => $line->delivery_note_number ?? '')
+            ->filter(fn (string $n): bool => $n !== '')
+            ->unique()
+            ->values();
+
+        return $notes->implode(', ');
+    }
+
+    /**
+     * Líneas con nota de remisión para detalle (factura → nota).
+     *
+     * @return Collection<int, array{invoice_number: string, delivery_note: string}>
+     */
+    public function deliveryNoteLines(): Collection
+    {
+        if ($this->isFlash()) {
+            return collect($this->delivery_note_number !== null && $this->delivery_note_number !== ''
+                ? [['invoice_number' => $this->flash_invoice_number ?? '', 'delivery_note' => $this->delivery_note_number]]
+                : []);
+        }
+
+        $lines = $this->invoiceLinesForDisplay();
+
+        /** @var Collection<int, array{invoice_number: string, delivery_note: string}> $result */
+        $result = $lines
+            ->map(fn (CollectionEventInvoice $line): array => [
+                'invoice_number' => $line->invoice->displayNumber(),
+                'delivery_note' => $line->delivery_note_number ?? '',
+            ])
+            ->filter(fn (array $item): bool => $item['delivery_note'] !== '')
+            ->values();
+
+        return $result;
     }
 
     public function verificationPayload(): array

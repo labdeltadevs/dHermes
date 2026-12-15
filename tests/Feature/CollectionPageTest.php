@@ -3,6 +3,7 @@
 use App\Enums\CollectionKind;
 use App\Enums\CollectionStatus;
 use App\Enums\PaymentMethod;
+use App\Enums\Permission;
 use App\Enums\TenantRole;
 use App\Models\AuditEvent;
 use App\Models\CollectionEvent;
@@ -542,6 +543,9 @@ it('opens the create collection modal for sellers', function () {
 
 it('does not show the create button to roles that cannot sell', function () {
     $scenario = collectionPageScenario();
+
+    // Un rol sin el permiso collections.create no ve el botón
+    revokeRolePermission($scenario['tenant'], TenantRole::Supervisor, Permission::CollectionsCreate);
 
     $this->actingAs($scenario['supervisor']);
 

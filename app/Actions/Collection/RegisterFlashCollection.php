@@ -13,6 +13,8 @@ use App\Support\Collection\CardcodeNormalizer;
 use App\Support\Collection\CollectionNumberAllocator;
 use App\Support\Collection\CollectionProofStorage;
 use App\Support\Collection\DeliveredBy;
+use App\Support\Collection\DeliveryNote;
+use App\Support\Collection\InvoiceNumberList;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -63,7 +65,16 @@ final class RegisterFlashCollection
                         ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'delivery_note_number' => DeliveryNote::rule(),
         ])->validate();
+
+        $deliveryNoteNumber = DeliveryNote::normalize($validated['delivery_note_number'] ?? null);
+
+        if (DeliveryNote::requires($tenant) && $deliveryNoteNumber === null) {
+            throw ValidationException::withMessages([
+                'delivery_note_number' => DeliveryNote::errorForRequirement(),
+            ]);
+        }
 
         $paymentMethod = $validated['payment_method'] instanceof PaymentMethod
             ? $validated['payment_method']
@@ -95,6 +106,10 @@ final class RegisterFlashCollection
 
         $cardcode = CardcodeNormalizer::join($cardcodes);
 
+        // Normalizar y validar números de factura del flash (solo dígitos)
+        $flashInvoiceNumbers = InvoiceNumberList::normalize((string) $validated['flash_invoice_number']);
+        $flashInvoiceNumberNormalized = InvoiceNumberList::join($flashInvoiceNumbers);
+
         if ($paymentMethod !== PaymentMethod::Cash
             && $paymentMethod !== PaymentMethod::Qr
             && $voucherCode === '') {
@@ -117,12 +132,12 @@ final class RegisterFlashCollection
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $tenant, $tenantId, $validated, $paymentMethod, $voucherCode, $deliveredById, $cardcode, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $tenant, $tenantId, $validated, $paymentMethod, $voucherCode, $deliveredById, $cardcode, $flashInvoiceNumberNormalized, $deliveryNoteNumber, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
                 $collectionEvent = CollectionEvent::create([
                     ...app(CollectionNumberAllocator::class)->next($tenantId),
                     'tenant_id' => $tenantId,
                     'invoice_id' => null,
-                    'flash_invoice_number' => trim((string) $validated['flash_invoice_number']),
+                    'flash_invoice_number' => $flashInvoiceNumberNormalized,
                     'flash_cardcode' => $cardcode,
                     'flash_customer_name' => trim((string) $validated['flash_customer_name']),
                     'seller_user_id' => $seller->id,
@@ -137,6 +152,7 @@ final class RegisterFlashCollection
                     'reviewed_at' => $autoAccept ? now() : null,
                     'notes' => $validated['notes'] ?? null,
                     'voucher_code' => $voucherCode,
+                    'delivery_note_number' => $deliveryNoteNumber,
                 ]);
 
                 if ($proof instanceof UploadedFile) {
@@ -160,6 +176,7 @@ final class RegisterFlashCollection
                         'payment_method' => $collectionEvent->payment_method->value,
                         'delivered_by_user_id' => $collectionEvent->delivered_by_user_id,
                         'voucher_code' => $collectionEvent->voucher_code,
+                        'delivery_note_number' => $collectionEvent->delivery_note_number,
                         'has_proof' => $collectionEvent->proof_path !== null,
                         'auto_accepted' => $autoAccept,
                     ],

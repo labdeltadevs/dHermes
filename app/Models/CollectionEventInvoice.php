@@ -19,6 +19,8 @@ use Illuminate\Support\Carbon;
  * @property string $tenant_id
  * @property string $collection_event_id
  * @property string $invoice_id
+ * @property string|null $delivery_note_id
+ * @property string|null $delivery_note_number
  * @property string $amount
  * @property int $position
  * @property Carbon|null $created_at
@@ -28,6 +30,8 @@ use Illuminate\Support\Carbon;
     'tenant_id',
     'collection_event_id',
     'invoice_id',
+    'delivery_note_id',
+    'delivery_note_number',
     'amount',
     'position',
 ])]
@@ -62,5 +66,13 @@ class CollectionEventInvoice extends Model
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class);
+    }
+
+    /**
+     * @return BelongsTo<InvoiceDeliveryNote, $this>
+     */
+    public function deliveryNote(): BelongsTo
+    {
+        return $this->belongsTo(InvoiceDeliveryNote::class, 'delivery_note_id');
     }
 }

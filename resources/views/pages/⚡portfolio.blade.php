@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\Permission;
 use App\Models\Invoice;
 use App\Models\SalesRep;
 use App\Queries\SellerPortfolioQuery;
@@ -47,7 +48,9 @@ new #[Layout('layouts.app')] #[Title('Cartera')] class extends Component
 
         abort_if($membership === null, 403);
 
+        $tenantId = $membership->tenant_id;
         $tenant = $membership->tenant;
+        $isApprover = $user->hasPermissionInTenant($tenantId, Permission::CollectionsApprove);
         $filters = $this->filters($tenant);
 
         $query = app(SellerPortfolioQuery::class)->filtered($user, $filters);
@@ -57,7 +60,7 @@ new #[Layout('layouts.app')] #[Title('Cartera')] class extends Component
             'membership' => $membership,
             'invoices' => $query->paginate(25)->onEachSide(1)->withQueryString(),
             'summary' => app(SellerPortfolioQuery::class)->summaryByCurrency($user, $filters),
-            'salesReps' => $membership->role->canApprove()
+            'salesReps' => $isApprover
                 ? SalesRep::query()->where('active', true)->orderBy('name')->get(['id', 'name', 'slpcode'])
                 : collect(),
         ]);
