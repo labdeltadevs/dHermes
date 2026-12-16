@@ -6,6 +6,7 @@
     'timezone' => 'America/La_Paz',
     'localCurrency' => 'BOB',
     'active' => true,
+    'autoAcceptCollections' => false,
     'adminName' => '',
     'adminEmail' => '',
     'adminPassword' => '',
@@ -186,6 +187,22 @@
                                     <p class="text-sm font-medium text-ink">Exigir nota de remisión en los cobros</p>
                                     <p class="mt-0.5 text-xs text-muted">Si está activo, no se permitirá registrar cobros
                                         (regulares ni flash) sin ingresar el número de nota de remisión.</p>
+                                </div>
+                            </label>
+                        </div>
+
+                        {{-- Aceptar cobros automáticamente --}}
+                        <div class="sm:col-span-2">
+                            <label for="tenant-auto-accept-collections"
+                                class="flex cursor-pointer items-center gap-3 rounded-xl border border-line p-3.5 transition-colors hover:bg-canvas/50">
+                                <input id="tenant-auto-accept-collections" type="checkbox"
+                                    wire:model="autoAcceptCollections"
+                                    class="size-5 shrink-0 rounded-md border-line text-brand-600 focus:ring-brand-500 focus:ring-offset-0">
+                                <div>
+                                    <p class="text-sm font-medium text-ink">Aceptar cobros automáticamente</p>
+                                    <p class="mt-0.5 text-xs text-muted">Si está activo, los cobros regulares y flash se
+                                        aceptan al registrarse y quedan pendientes solo de registrar el DocNum del ERP.
+                                        Si está inactivo, un aprobador debe aceptarlos.</p>
                                 </div>
                             </label>
                         </div>

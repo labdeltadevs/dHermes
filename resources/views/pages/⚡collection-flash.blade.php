@@ -1,6 +1,7 @@
 <?php
 
 use App\Actions\Collection\RegisterFlashCollection;
+use App\Actions\Collection\RegisterFlashCollectionWithAlternate;
 use App\Enums\PaymentMethod;
 use App\Models\CollectionEvent;
 use App\Models\Customer;
@@ -27,6 +28,9 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
 
     public string $amount = '';
 
+    /** @var string UUID generated per page load, used for idempotent submissions. */
+    public string $idempotencyKey = '';
+
     public string $flashInvoiceNumber = '';
 
     public string $flashCardcode = '';
@@ -52,6 +56,20 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
 
     public ?TemporaryUploadedFile $proof = null;
 
+    /**
+     * Cobro alterno: un segundo cobro flash independiente con otro método
+     * de pago, vinculado al principal por mixed_group_id.
+     */
+    public bool $withAlternate = false;
+
+    public string $alternatePaymentMethod = '';
+
+    public string $alternateAmount = '';
+
+    public string $alternateVoucherCode = '';
+
+    public ?TemporaryUploadedFile $alternateProof = null;
+
     public bool $confirmed = false;
 
     /** @var list<array{cardcode: string, name: string}> */
@@ -64,6 +82,8 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
 
     public function mount(): void
     {
+        $this->idempotencyKey = bin2hex(random_bytes(32));
+
         Gate::authorize('createFlash', CollectionEvent::class);
 
         $this->collectedOn = now()->toDateString();
@@ -94,6 +114,31 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
     public function updatedDeliveryNoteNumber(): void
     {
         $this->refreshDeliveryNoteLookup();
+    }
+
+    private function firstAlternateMethod(string $principalMethod): string
+    {
+        foreach (PaymentMethod::cases() as $method) {
+            if ($method->value !== $principalMethod) {
+                return $method->value;
+            }
+        }
+
+        return '';
+    }
+
+    public function updatedWithAlternate(bool $value): void
+    {
+        if ($value && ($this->alternatePaymentMethod === '' || $this->alternatePaymentMethod === $this->paymentMethod)) {
+            $this->alternatePaymentMethod = $this->firstAlternateMethod($this->paymentMethod);
+        }
+    }
+
+    public function updatedPaymentMethod(string $value): void
+    {
+        if ($this->withAlternate && $this->alternatePaymentMethod === $value) {
+            $this->alternatePaymentMethod = $this->firstAlternateMethod($value);
+        }
     }
 
     public function pickDeliveryNoteSuggestion(string $number): void
@@ -319,58 +364,146 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
 
         $this->flashCardcode = CardcodeNormalizer::join($cardcodes);
 
-        $this->validate(
-            [
-                'amount' => ['required', 'numeric', 'gt:0'],
-                'flashInvoiceNumber' => ['required', 'string', 'max:1000'],
-                'flashCardcode' => ['required', 'string', 'max:1000'],
-                'flashCustomerName' => ['required', 'string', 'max:1000'],
-                'voucherCode' => ['nullable', 'string', 'max:64', Rule::requiredIf($paymentMethod !== PaymentMethod::Cash && $paymentMethod !== PaymentMethod::Qr)],
-                'collectedOn' => ['required', 'date', 'before_or_equal:today'],
-                'notes' => ['nullable', 'string', 'max:1000'],
-                'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
-                'deliveryNoteNumber' => ['nullable', 'regex:/^\d{1,32}$/'],
-                'confirmed' => ['accepted'],
-            ],
-            [
-                'amount.required' => 'Ingresa el monto del cobro.',
-                'amount.gt' => 'El monto debe ser mayor a cero.',
-                'flashInvoiceNumber.required' => 'Ingresa el número de factura.',
-                'flashCardcode.required' => 'Ingresa el código del cliente.',
-                'flashCustomerName.required' => 'Ingresa el nombre del cliente.',
-                'voucherCode.required' => 'El código de voucher es obligatorio para este método de pago.',
-                'collectedOn.before_or_equal' => 'La fecha de cobro no puede ser posterior a hoy.',
-                'confirmed.accepted' => 'Debes confirmar que la información es verdadera antes de registrar el cobro.',
-                'deliveryNoteNumber.regex' => 'La nota de remisión solo admite dígitos (1-32).',
-            ],
-        );
+        $rules = [
+            'amount' => ['required', 'numeric', 'gt:0'],
+            'flashInvoiceNumber' => ['required', 'string', 'max:1000'],
+            'flashCardcode' => ['required', 'string', 'max:1000'],
+            'flashCustomerName' => ['required', 'string', 'max:1000'],
+            'voucherCode' => ['nullable', 'string', 'max:64', Rule::requiredIf($paymentMethod !== PaymentMethod::Cash && $paymentMethod !== PaymentMethod::Qr)],
+            'collectedOn' => ['required', 'date', 'before_or_equal:today'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+            'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'deliveryNoteNumber' => ['nullable', 'regex:/^\d{1,32}$/'],
+            'confirmed' => ['accepted'],
+        ];
 
-        $user = auth()->user();
+        $messages = [
+            'amount.required' => 'Ingresa el monto del cobro.',
+            'amount.gt' => 'El monto debe ser mayor a cero.',
+            'flashInvoiceNumber.required' => 'Ingresa el número de factura.',
+            'flashCardcode.required' => 'Ingresa el código del cliente.',
+            'flashCustomerName.required' => 'Ingresa el nombre del cliente.',
+            'voucherCode.required' => 'El código de voucher es obligatorio para este método de pago.',
+            'collectedOn.before_or_equal' => 'La fecha de cobro no puede ser posterior a hoy.',
+            'confirmed.accepted' => 'Debes confirmar que la información es verdadera antes de registrar el cobro.',
+            'deliveryNoteNumber.regex' => 'La nota de remisión solo admite dígitos (1-32).',
+        ];
 
-        abort_if($user === null, 403);
+        if ($this->withAlternate) {
+            $alternateMethod = PaymentMethod::tryFrom($this->alternatePaymentMethod);
 
-        $tenant = Tenant::query()->whereKey($user->currentTenantId())->firstOrFail();
-        if ($tenant->requires_delivery_note && $this->deliveryNoteNumber === '') {
-            $this->addError('deliveryNoteNumber', 'La nota de remisión es obligatoria para esta empresa.');
-            return;
+            $rules['alternatePaymentMethod'] = ['required', Rule::enum(PaymentMethod::class), Rule::notIn([$this->paymentMethod])];
+            $rules['alternateAmount'] = ['required', 'numeric', 'gt:0'];
+            $rules['alternateVoucherCode'] = ['nullable', 'string', 'max:64', Rule::requiredIf($alternateMethod !== null && $alternateMethod !== PaymentMethod::Cash && $alternateMethod !== PaymentMethod::Qr)];
+            $rules['alternateProof'] = ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'];
+
+            $messages['alternatePaymentMethod.required'] = 'Selecciona el método de pago alterno.';
+            $messages['alternatePaymentMethod.not_in'] = 'El método alterno debe ser distinto al método principal.';
+            $messages['alternateAmount.required'] = 'Ingresa el monto del cobro alterno.';
+            $messages['alternateAmount.gt'] = 'El monto del cobro alterno debe ser mayor a cero.';
+            $messages['alternateVoucherCode.required'] = 'El código de voucher alterno es obligatorio para este método de pago.';
         }
 
-        app(RegisterFlashCollection::class)->handle($user, [
-            'amount' => $this->amount,
-            'flash_invoice_number' => $this->flashInvoiceNumber,
-            'flash_cardcode' => $this->flashCardcode,
-            'flash_customer_name' => $this->flashCustomerName,
-            'payment_method' => $this->paymentMethod,
-            'delivered_by_user_id' => $this->deliveredById,
-            'collected_on' => $this->collectedOn,
-            'notes' => $this->notes === '' ? null : $this->notes,
-            'voucher_code' => $this->voucherCode === '' ? null : $this->voucherCode,
-            'proof' => $this->proof,
-            'delivery_note_number' => $this->deliveryNoteNumber === '' ? null : $this->deliveryNoteNumber,
-        ]);
+        $this->validate($rules, $messages);
 
-        session()->flash('status', 'Cobro flash registrado correctamente.');
-        $this->redirectRoute('collections.index');
+        try {
+            if ($this->withAlternate) {
+                $principalVoucher = trim($this->voucherCode);
+                $alternateVoucher = trim($this->alternateVoucherCode);
+
+                if ($principalVoucher !== '' && $alternateVoucher !== '' && $principalVoucher === $alternateVoucher) {
+                    $this->addError('alternateVoucherCode', 'El voucher alterno no puede repetirse respecto al voucher principal.');
+                }
+
+                if ($this->getErrorBag()->isNotEmpty()) {
+                    return;
+                }
+
+                $user = auth()->user();
+
+                abort_if($user === null, 403);
+
+                $tenant = Tenant::query()->whereKey($user->currentTenantId())->firstOrFail();
+                if ($tenant->requires_delivery_note && $this->deliveryNoteNumber === '') {
+                    $this->addError('deliveryNoteNumber', 'La nota de remisión es obligatoria para esta empresa.');
+                    return;
+                }
+
+                $alternateMethod = PaymentMethod::tryFrom($this->alternatePaymentMethod);
+                $alternateRequiresVoucher = $alternateMethod !== null && $alternateMethod !== PaymentMethod::Cash && $alternateMethod !== PaymentMethod::Qr;
+                $alternateVoucher = trim($this->alternateVoucherCode);
+
+                app(RegisterFlashCollectionWithAlternate::class)->handle(
+                    $user,
+                    [
+                        'flash_invoice_number' => $this->flashInvoiceNumber,
+                        'flash_cardcode' => $this->flashCardcode,
+                        'flash_customer_name' => $this->flashCustomerName,
+                        'collected_on' => $this->collectedOn,
+                        'delivered_by_user_id' => $this->deliveredById,
+                        'notes' => $this->notes === '' ? null : $this->notes,
+                        'delivery_note_number' => $this->deliveryNoteNumber === '' ? null : $this->deliveryNoteNumber,
+                        'idempotency_key' => $this->idempotencyKey,
+                    ],
+                    [
+                        'amount' => $this->amount,
+                        'payment_method' => $this->paymentMethod,
+                        'voucher_code' => $this->voucherCode === '' ? null : $this->voucherCode,
+                        'proof' => $this->proof,
+                        'idempotency_key' => $this->idempotencyKey,
+                    ],
+                    [
+                        'amount' => $this->alternateAmount,
+                        'payment_method' => $this->alternatePaymentMethod,
+                        'voucher_code' => $alternateRequiresVoucher && $alternateVoucher !== '' ? $alternateVoucher : null,
+                        'proof' => $this->alternateProof,
+                        'idempotency_key' => $this->idempotencyKey,
+                    ],
+                );
+
+                session()->flash('status', '2 cobros flash registrados correctamente.');
+                $this->redirectRoute('collections.index');
+
+                return;
+            }
+
+            $user = auth()->user();
+
+            abort_if($user === null, 403);
+
+            $tenant = Tenant::query()->whereKey($user->currentTenantId())->firstOrFail();
+            if ($tenant->requires_delivery_note && $this->deliveryNoteNumber === '') {
+                $this->addError('deliveryNoteNumber', 'La nota de remisión es obligatoria para esta empresa.');
+                return;
+            }
+
+            app(RegisterFlashCollection::class)->handle($user, [
+                'amount' => $this->amount,
+                'flash_invoice_number' => $this->flashInvoiceNumber,
+                'flash_cardcode' => $this->flashCardcode,
+                'flash_customer_name' => $this->flashCustomerName,
+                'payment_method' => $this->paymentMethod,
+                'delivered_by_user_id' => $this->deliveredById,
+                'collected_on' => $this->collectedOn,
+                'notes' => $this->notes === '' ? null : $this->notes,
+                'voucher_code' => $this->voucherCode === '' ? null : $this->voucherCode,
+                'proof' => $this->proof,
+                'delivery_note_number' => $this->deliveryNoteNumber === '' ? null : $this->deliveryNoteNumber,
+                'idempotency_key' => $this->idempotencyKey,
+            ]);
+
+            session()->flash('status', 'Cobro flash registrado correctamente.');
+            $this->redirectRoute('collections.index');
+        } catch (ValidationException $e) {
+            // Manejo de excepción de idempotencia duplicada
+            if (isset($e->errors()['idempotency_duplicate'])) {
+                session()->flash('status', $e->errors()['idempotency_duplicate'][0]);
+                $this->redirectRoute('collections.index');
+                return;
+            }
+            // Re-lanzar otras validaciones
+            throw $e;
+        }
     }
 
     public function render()
@@ -378,8 +511,14 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
         $tenant = Tenant::query()->find(app(CurrentTenant::class)->requireId());
         $user = auth()->user();
 
+        $alternateMethod = PaymentMethod::tryFrom($this->alternatePaymentMethod);
+        $alternateRequiresVoucher = $alternateMethod !== null && $alternateMethod !== PaymentMethod::Cash && $alternateMethod !== PaymentMethod::Qr;
+        $moneyString = fn(mixed $value): string => is_numeric($value) ? bcadd(number_format((float) $value, 6, '.', ''), '0', 6) : '0.000000';
+
         return $this->view()->with([
             'currency' => $tenant?->local_currency ?? '—',
+            'alternateRequiresVoucher' => $alternateRequiresVoucher,
+            'alternateCollectedTotal' => bcadd($moneyString($this->amount), $moneyString($this->alternateAmount), 6),
             'today' => now()->toDateString(),
             'deliverers' => $user instanceof User
                 ? DeliveredBy::candidatesFor($user)
@@ -467,7 +606,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                             class="inline-flex shrink-0 items-center border-r border-line/70 bg-canvas/70 px-3.5 text-xs font-semibold text-muted select-none">
                             {{ $currency }}
                         </span>
-                        <input id="flash-amount" type="number" step="0.000001" min="0" inputmode="decimal"
+                        <input id="flash-amount" type="number" step="0.01" min="0" inputmode="decimal"
                             wire:model="amount" placeholder="0,00" required
                             class="w-full min-w-0 border-0 bg-transparent px-3.5 py-3 text-lg font-semibold tabular-nums text-ink placeholder:text-muted/40 focus:ring-0 sm:text-xl">
                         {{-- Hidden para mantener accesibilidad técnica si algún test lo consulta --}}
@@ -476,6 +615,10 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                     @error('amount')
                         <p class="field-error mt-1.5">{{ $message }}</p>
                     @enderror
+                    @if ($withAlternate)
+                        <p class="mt-1.5 text-[11px] text-muted">Este es el monto del cobro principal; el alterno se
+                            indica más abajo.</p>
+                    @endif
                 </div>
 
                 {{-- Número de factura --}}
@@ -695,7 +838,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                                     d="M2.25 6.75A1.5 1.5 0 0 1 3.75 5.25h16.5a1.5 1.5 0 0 1 1.5 1.5v10.5a1.5 1.5 0 0 1-1.5 1.5H3.75a1.5 1.5 0 0 1-1.5-1.5V6.75Zm0 3.75h19.5M6 15h3" />
                             </svg>
                         </div>
-                        <select id="flash-method" wire:model="paymentMethod" required
+                        <select id="flash-method" wire:model.live="paymentMethod" required
                             class="select pl-10 min-h-[46px] rounded-xl appearance-none
                                    transition duration-200 hover:border-brand-300 focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
                             @foreach (\App\Enums\PaymentMethod::cases() as $method)
@@ -877,6 +1020,87 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                         <p class="field-error mt-1.5">{{ $message }}</p>
                     @enderror
                 </div>
+            </div>
+
+            {{-- Cobro alterno --}}
+            <div class="border-t border-line/70 pt-5">
+                <label for="flash-with-alternate"
+                    class="flex cursor-pointer items-start gap-3 rounded-xl border border-line/70 bg-canvas/60 p-4 transition-colors hover:border-brand-200 has-[:checked]:border-brand-300 has-[:checked]:bg-brand-50/60">
+                    <input id="flash-with-alternate" type="checkbox" wire:model.live="withAlternate"
+                        class="mt-1 size-4 shrink-0 rounded border-line text-brand-600 focus:ring-brand-500/30">
+                    <span>
+                        <span class="block text-sm font-semibold text-ink">Con cobro alterno</span>
+                        <span class="mt-0.5 block text-xs text-muted">Registra un segundo cobro flash independiente
+                            con otro método de pago. El monto de arriba pasa a ser el del cobro principal.</span>
+                    </span>
+                </label>
+                @error('withAlternate')
+                    <p class="field-error mt-1.5">{{ $message }}</p>
+                @enderror
+
+                @if ($withAlternate)
+                    <div class="mt-4 grid gap-4 sm:grid-cols-2">
+                        <div class="min-w-0">
+                            <label for="flash-alternate-method" class="label">Método de pago alterno</label>
+                            <select id="flash-alternate-method" wire:model.live="alternatePaymentMethod" required
+                                class="select min-h-[46px] rounded-xl transition duration-200 hover:border-brand-300 focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
+                                @foreach (\App\Enums\PaymentMethod::cases() as $method)
+                                    @if ($method->value !== $paymentMethod)
+                                        <option value="{{ $method->value }}">{{ $method->label() }}</option>
+                                    @endif
+                                @endforeach
+                            </select>
+                            @error('alternatePaymentMethod')
+                                <p class="field-error mt-1.5">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div class="min-w-0">
+                            <label for="flash-alternate-amount" class="label">Monto alterno</label>
+                            <div class="relative mt-1.5 flex rounded-xl border border-line/80 bg-surface shadow-sm transition-all duration-200 hover:border-brand-300 focus-within:border-brand-400 focus-within:ring-4 focus-within:ring-brand-500/15">
+                                <span class="inline-flex shrink-0 items-center border-r border-line/70 bg-canvas/70 px-3.5 text-xs font-semibold text-muted select-none">
+                                    {{ $currency }}
+                                </span>
+                                <input id="flash-alternate-amount" type="number" step="0.01" min="0" inputmode="decimal"
+                                    wire:model.live.debounce.500ms="alternateAmount" placeholder="0,00" required
+                                    class="w-full min-w-0 border-0 bg-transparent px-3.5 py-3 text-lg font-semibold tabular-nums text-ink placeholder:text-muted/40 focus:ring-0 sm:text-xl">
+                            </div>
+                            @error('alternateAmount')
+                                <p class="field-error mt-1.5">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        @if ($alternateRequiresVoucher)
+                            <div class="min-w-0 sm:col-span-2">
+                                <label for="flash-alternate-voucher" class="label">N° de voucher alterno / referencia</label>
+                                <input id="flash-alternate-voucher" type="text" maxlength="64" wire:model="alternateVoucherCode"
+                                    placeholder="Obligatorio para depósitos, transferencias o cheques"
+                                    class="input min-h-[46px] rounded-xl transition duration-200 hover:border-brand-300 focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15">
+                                @error('alternateVoucherCode')
+                                    <p class="field-error mt-1.5">{{ $message }}</p>
+                                @enderror
+                            </div>
+                        @endif
+
+                        <div class="min-w-0 sm:col-span-2">
+                            <label for="flash-alternate-proof" class="label">Comprobante alterno <span class="font-normal text-muted">(opcional)</span></label>
+                            <input id="flash-alternate-proof" type="file" wire:model="alternateProof"
+                                accept=".jpg,.jpeg,.png,.webp,.pdf"
+                                class="input min-h-[46px] rounded-xl py-2.5 text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-brand-700 hover:file:bg-brand-100">
+                            <p class="mt-1 text-[11px] text-muted">JPG, PNG, WEBP o PDF · Máx. 5 MB</p>
+                            @error('alternateProof')
+                                <p class="field-error mt-1.5">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div class="grid gap-2 rounded-xl bg-canvas px-4 py-3 text-sm sm:col-span-2 sm:grid-cols-2" aria-live="polite">
+                            <p class="text-muted">
+                                Total cobrado: <span class="font-semibold tabular-nums text-ink">{{ $currency }}
+                                    {{ number_format((float) $alternateCollectedTotal, 2, ',', '.') }}</span>
+                            </p>
+                        </div>
+                    </div>
+                @endif
             </div>
         </section>
 

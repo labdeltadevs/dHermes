@@ -241,6 +241,8 @@ it('reports only accepted collections by default grouped by payment method', fun
 
     Livewire::test('pages::collection-reports')
         ->assertOk()
+        ->assertSee('Filtros')
+        ->assertSee('Hoy')
         ->assertSee('Efectivo')
         ->assertSee('QR')
         ->assertSee('Depósito-Transferencia')
@@ -537,7 +539,8 @@ it('lists every invoice of a single payment separated by commas', function () {
     );
 
     expect($html)
-        ->toContain('FAC-9001, FAC-9002')
+        ->toContain('FAC-9001:')
+        ->toContain('FAC-9002:')
         ->toContain('FAC-A, FAC-B, FAC-C');
 });
 
@@ -1147,8 +1150,16 @@ it('keeps currencies separate inside a collector block in the Arqueo sheet', fun
             fn (int $row): mixed => $sheet?->getCell('B'.$row)->getValue(),
             range($sellerStart, $sellerEnd),
         ))->toBe([
-            'Efectivo', 'QR', 'Depósito-Transferencia', 'Cheque', 'Otros', // BOB
-            'Efectivo', 'QR', 'Depósito-Transferencia', 'Cheque', 'Otros', // USD
+            'Efectivo',
+            'QR',
+            'Depósito-Transferencia',
+            'Cheque',
+            'Otros', // BOB
+            'Efectivo',
+            'QR',
+            'Depósito-Transferencia',
+            'Cheque',
+            'Otros', // USD
         ])
         ->and(array_map(
             fn (int $row): float => (float) $sheet?->getCell('C'.$row)->getValue(),

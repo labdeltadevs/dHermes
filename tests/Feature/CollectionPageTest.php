@@ -526,19 +526,15 @@ it('offers to open a non-image proof in a new tab instead of previewing it', fun
         ->assertSee('Abrir archivo');
 });
 
-it('opens the create collection modal for sellers', function () {
+it('links sellers to the full page create form', function () {
     $scenario = collectionPageScenario();
 
     $this->actingAs($scenario['sellerOne']);
 
     Livewire::test('pages::collections')
         ->assertSee('Cobro Regular')
-        ->call('openCreateModal')
-        ->assertSet('showCreateModal', true)
-        ->assertSee('Registrar cobro')
-        ->assertSee('Selecciona una o varias facturas')
-        ->assertSee('Continuar')
-        ->assertDontSee('Confirmo que los datos del cobro son correctos');
+        ->assertSeeHtml('href="'.route('collections.create').'"')
+        ->assertDontSeeHtml('wire:click="openCreateModal"');
 });
 
 it('does not show the create button to roles that cannot sell', function () {
@@ -553,44 +549,13 @@ it('does not show the create button to roles that cannot sell', function () {
         ->assertDontSee('Cobro Regular');
 });
 
-it('closes the modal and shows feedback after a collection is created', function () {
-    $scenario = collectionPageScenario();
-
-    $this->actingAs($scenario['sellerOne']);
-
-    Livewire::test('pages::collections')
-        ->call('openCreateModal')
-        ->call('onCollectionCreated')
-        ->assertSet('showCreateModal', false)
-        ->assertSet('feedback', 'Cobro registrado correctamente.')
-        ->assertSee('Cobro registrado correctamente.');
-});
-
-it('reports each created collection when several are registered from the modal', function () {
-    $scenario = collectionPageScenario();
-
-    $this->actingAs($scenario['sellerOne']);
-
-    Livewire::test('pages::collections')
-        ->call('openCreateModal')
-        ->call('onCollectionCreated', 2)
-        ->assertSet('showCreateModal', false)
-        ->assertSet('feedback', '2 cobros registrados correctamente.');
-
-    Livewire::test('pages::collections')
-        ->call('openCreateModal')
-        ->call('onCollectionCreated', ['collectionCount' => 3])
-        ->assertSet('feedback', '3 cobros registrados correctamente.');
-});
-
-it('dispatches collection-created when saving from the embedded form', function () {
+it('redirects to collections after saving from the create page with a preselected invoice', function () {
     $scenario = collectionPageScenario();
 
     $this->actingAs($scenario['sellerOne']);
 
     Livewire::test('pages::collection-create', [
         'invoice' => $scenario['invoiceOne']->id,
-        'embedded' => true,
     ])
         ->set('amount', '200')
         ->set('kind', CollectionKind::Partial->value)
@@ -600,6 +565,5 @@ it('dispatches collection-created when saving from the embedded form', function 
         ->set('duplicateConfirmed', true)
         ->call('save')
         ->assertHasNoErrors()
-        ->assertDispatched('collection-created')
-        ->assertNoRedirect();
+        ->assertRedirect(route('collections.index'));
 });

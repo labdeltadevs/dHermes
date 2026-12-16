@@ -43,6 +43,8 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
 
     public bool $requiresDeliveryNote = false;
 
+    public bool $autoAcceptCollections = false;
+
     public string $adminName = '';
 
     public string $adminEmail = '';
@@ -83,6 +85,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
         $this->localCurrency = $tenant->local_currency;
         $this->active = $tenant->active;
         $this->requiresDeliveryNote = (bool) $tenant->requires_delivery_note;
+        $this->autoAcceptCollections = (bool) $tenant->auto_accept_collections;
         $this->showForm = true;
         $this->resetValidation();
     }
@@ -173,6 +176,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             'localCurrency' => ['required', 'string', 'size:3', 'regex:/^[A-Z]{3}$/'],
             'active' => ['boolean'],
             'requiresDeliveryNote' => ['boolean'],
+            'autoAcceptCollections' => ['boolean'],
             'adminName' => [Rule::requiredIf($existingAdmin === null), 'nullable', 'string', 'max:255'],
             'adminEmail' => ['required', 'string', 'email', 'max:255'],
             'adminPassword' => [Rule::requiredIf($existingAdmin === null), 'nullable', 'string', Password::defaults()],
@@ -193,6 +197,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
                 'local_currency' => $this->localCurrency,
                 'active' => $this->active,
                 'requires_delivery_note' => $this->requiresDeliveryNote,
+                'auto_accept_collections' => $this->autoAcceptCollections,
             ]);
 
             $admin =
@@ -246,6 +251,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             'localCurrency' => ['required', 'string', 'size:3', 'regex:/^[A-Z]{3}$/'],
             'active' => ['boolean'],
             'requiresDeliveryNote' => ['boolean'],
+            'autoAcceptCollections' => ['boolean'],
         ]);
 
         $tenant->update([
@@ -255,6 +261,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             'local_currency' => $this->localCurrency,
             'active' => $this->active,
             'requires_delivery_note' => $this->requiresDeliveryNote,
+            'auto_accept_collections' => $this->autoAcceptCollections,
         ]);
 
         app(AuditLogger::class)->record(
@@ -270,6 +277,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
                 'local_currency' => $tenant->local_currency,
                 'active' => $tenant->active,
                 'requires_delivery_note' => $tenant->requires_delivery_note,
+                'auto_accept_collections' => $tenant->auto_accept_collections,
             ],
             auth()->user(),
         );
@@ -287,12 +295,13 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
 
     private function resetForm(): void
     {
-        $this->reset('showForm', 'editingTenantId', 'code', 'name', 'taxId', 'timezone', 'localCurrency', 'active', 'requiresDeliveryNote', 'adminName', 'adminEmail', 'adminPassword');
+        $this->reset('showForm', 'editingTenantId', 'code', 'name', 'taxId', 'timezone', 'localCurrency', 'active', 'requiresDeliveryNote', 'autoAcceptCollections', 'adminName', 'adminEmail', 'adminPassword');
 
         $this->timezone = 'America/La_Paz';
         $this->localCurrency = 'BOB';
         $this->active = true;
         $this->requiresDeliveryNote = false;
+        $this->autoAcceptCollections = false;
         $this->resetValidation();
     }
 };
@@ -420,6 +429,7 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
             :timezone="$timezone"
             :local-currency="$localCurrency"
             :active="$active"
+            :auto-accept-collections="$autoAcceptCollections"
             :admin-name="$adminName"
             :admin-email="$adminEmail"
             :admin-password="$adminPassword"

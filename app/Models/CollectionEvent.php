@@ -43,6 +43,7 @@ use Illuminate\Support\Collection;
  * @property string|null $notes
  * @property string|null $voucher_code
  * @property int $voucher_item
+ * @property string|null $mixed_group_id
  * @property string|null $proof_disk
  * @property string|null $proof_path
  * @property string|null $proof_original_name
@@ -77,6 +78,7 @@ use Illuminate\Support\Collection;
     'notes',
     'voucher_code',
     'voucher_item',
+    'mixed_group_id',
     'proof_disk',
     'proof_path',
     'proof_original_name',
@@ -166,6 +168,111 @@ class CollectionEvent extends Model implements Verifiable
     public function isFlash(): bool
     {
         return $this->invoice_id === null;
+    }
+
+    /**
+     * ¿Forma parte de un cobro alterno/mixto registrado como dos eventos
+     * independientes vinculados por mixed_group_id?
+     */
+    public function isMixed(): bool
+    {
+        return $this->mixed_group_id !== null && $this->mixed_group_id !== '';
+    }
+
+    /**
+     * Eventos del mismo grupo mixto, en el orden en que se registraron.
+     *
+     * @return Collection<int, CollectionEvent>
+     */
+    public function mixedSiblings(): Collection
+    {
+        $asCollection = fn (CollectionEvent $event): CollectionEvent => $event;
+
+        if (! $this->isMixed()) {
+            return collect([$this])->map($asCollection);
+        }
+
+        $siblings = static::query()
+            ->withoutGlobalScope('tenant')
+            ->where('tenant_id', $this->tenant_id)
+            ->where('mixed_group_id', $this->mixed_group_id)
+            ->orderBy('number')
+            ->orderBy('id')
+            ->get();
+
+        return $siblings->isNotEmpty()
+            ? $siblings->map($asCollection)
+            : collect([$this])->map($asCollection);
+    }
+
+    public function mixedCount(): int
+    {
+        return $this->isMixed() ? $this->mixedSiblings()->count() : 1;
+    }
+
+    public function mixedPosition(): int
+    {
+        if (! $this->isMixed()) {
+            return 1;
+        }
+
+        $index = $this->mixedSiblings()->search(fn (CollectionEvent $sibling): bool => $sibling->id === $this->id);
+
+        return $index === false ? 1 : $index + 1;
+    }
+
+    /**
+     * Suma de los montos del grupo mixto.
+     */
+    public function mixedTotal(): string
+    {
+        return $this->mixedSiblings()->reduce(
+            fn (string $carry, CollectionEvent $sibling): string => bcadd($carry, number_format((float) $sibling->amount, 6, '.', ''), 6),
+            '0.000000',
+        );
+    }
+
+    /**
+     * Aplicación del cobro por factura: número y monto aplicado.
+     *
+     * @return Collection<int, array{invoice_number: string, amount: string}>
+     */
+    public function applicationLines(): Collection
+    {
+        $lines = $this->invoiceLinesForDisplay();
+
+        if ($lines->isNotEmpty()) {
+            return $lines
+                ->map(fn (CollectionEventInvoice $line): array => [
+                    'invoice_number' => $line->invoice->displayNumber(),
+                    'amount' => (string) $line->amount,
+                ])
+                ->values();
+        }
+
+        if ($this->invoice_id !== null && $this->invoice !== null) {
+            return collect([[
+                'invoice_number' => $this->invoice->displayNumber(),
+                'amount' => (string) $this->amount,
+            ]]);
+        }
+
+        $flashNumber = trim((string) ($this->flash_invoice_number ?? ''));
+
+        return $flashNumber !== ''
+            ? collect([['invoice_number' => $flashNumber, 'amount' => (string) $this->amount]])
+            : collect();
+    }
+
+    /**
+     * Resumen de aplicación para reportes: «19991: 700,00 · 19992: 400,00».
+     */
+    public function applicationSummary(): string
+    {
+        return $this->applicationLines()
+            ->map(fn (array $line): string => $line['invoice_number'].': '.number_format((float) $line['amount'], 2, ',', '.'))
+            ->filter(fn (string $part): bool => $part !== ': 0,00')
+            ->implode(' · ');
     }
 
     public function isBlock(): bool
@@ -312,7 +419,7 @@ class CollectionEvent extends Model implements Verifiable
                 ]];
             }
 
-            return [
+            $payload = [
                 'type' => 'collection_event',
                 'version' => 2,
                 'id' => $this->id,
@@ -324,9 +431,15 @@ class CollectionEvent extends Model implements Verifiable
                 'kind' => $this->kind->value,
                 'invoices' => $invoices,
             ];
+
+            if ($this->isMixed()) {
+                $payload['mixed_group_id'] = $this->mixed_group_id;
+            }
+
+            return $payload;
         }
 
-        return [
+        $payload = [
             'type' => 'collection_event',
             'id' => $this->id,
             'tenant_id' => $this->tenant_id,
@@ -337,6 +450,12 @@ class CollectionEvent extends Model implements Verifiable
             'collected_on' => $this->collected_on->toDateString(),
             'kind' => $this->kind->value,
         ];
+
+        if ($this->isMixed()) {
+            $payload['mixed_group_id'] = $this->mixed_group_id;
+        }
+
+        return $payload;
     }
 
     public function verificationLabel(): string

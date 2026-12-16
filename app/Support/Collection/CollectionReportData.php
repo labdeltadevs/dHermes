@@ -27,6 +27,7 @@ final class CollectionReportData
      *     number: int,
      *     number_code: string,
      *     invoice: string,
+     *     application: string,
      *     amount: float,
      *     currency: string,
      *     created_at: string,
@@ -59,6 +60,7 @@ final class CollectionReportData
     public static function fromEvents(Collection $events): self
     {
         $invoiceNumbers = self::invoiceNumbersByEvent($events);
+        $applications = self::applicationByEvent($events);
 
         $cityByUser = TenantUser::query()
             ->whereIn('user_id', $events->pluck('seller_user_id')->filter()->unique()->values()->all())
@@ -68,6 +70,7 @@ final class CollectionReportData
             ->map(fn (CollectionEvent $event): array => self::row(
                 $event,
                 $invoiceNumbers[$event->id] ?? '',
+                $applications[$event->id] ?? ($invoiceNumbers[$event->id] ?? ''),
                 $cityByUser->get($event->seller_user_id),
             ))
             ->values();
@@ -116,7 +119,7 @@ final class CollectionReportData
      * Arqueo de un conjunto de filas: subtotal por moneda y, dentro de cada
      * moneda, monto y cantidad por método de pago. Nunca mezcla monedas.
      *
-     * @param  Collection<int, array{id: string, number: int, number_code: string, invoice: string, amount: float, currency: string, created_at: string, created_at_value: DateTimeInterface|null, cardcode: string, customer: string, seller: string, city: string, delivered_by: string, status: string, status_value: string, voucher: string, method: string, method_label: string}>  $rows
+     * @param  Collection<int, array{id: string, number: int, number_code: string, invoice: string, application: string, amount: float, currency: string, created_at: string, created_at_value: DateTimeInterface|null, cardcode: string, customer: string, seller: string, city: string, delivered_by: string, status: string, status_value: string, voucher: string, method: string, method_label: string}>  $rows
      * @return Collection<int, array{currency: string, total: float, count: int, methods: array<int, array{label: string, total: float, count: int}>}>
      */
     private static function arqueoByCurrency(Collection $rows): Collection
@@ -151,6 +154,7 @@ final class CollectionReportData
      *     number: int,
      *     number_code: string,
      *     invoice: string,
+     *     application: string,
      *     amount: float,
      *     currency: string,
      *     created_at: string,
@@ -263,6 +267,157 @@ final class CollectionReportData
         ];
 
         return hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Detalle de aplicación de cada cobro («factura: monto aplicado»), para
+     * que tesorería ingrese en el ERP los montos por factura de cada ingreso.
+     * Orden de resolución, igual que las facturas: flash, líneas del cobro,
+     * aplicaciones del recibo conciliado y, en última instancia, la factura
+     * principal por el monto del evento.
+     *
+     * @param  Collection<int, CollectionEvent>  $events
+     * @return array<string, string>
+     */
+    private static function applicationByEvent(Collection $events): array
+    {
+        $result = [];
+
+        foreach ($events as $event) {
+            $flash = trim((string) ($event->flash_invoice_number ?? ''));
+
+            if ($flash !== '') {
+                $result[$event->id] = self::normalizeInvoiceList($flash).': '.self::formatMoney((float) $event->amount);
+            }
+        }
+
+        $withoutLines = [];
+
+        foreach ($events as $event) {
+            if (isset($result[$event->id])) {
+                continue;
+            }
+
+            if ($event->relationLoaded('invoiceLines')) {
+                $lines = $event->invoiceLines;
+
+                if ($lines->isNotEmpty()) {
+                    $result[$event->id] = $lines
+                        ->map(fn (CollectionEventInvoice $line): string => $line->invoice->displayNumber().': '.self::formatMoney((float) $line->amount))
+                        ->filter(fn (string $part): bool => $part !== ': 0,00')
+                        ->implode(' · ');
+                }
+
+                if (! isset($result[$event->id])) {
+                    continue;
+                }
+
+                continue;
+            }
+
+            $withoutLines[] = $event;
+        }
+
+        if ($withoutLines !== []) {
+            $lines = CollectionEventInvoice::query()
+                ->with('invoice:id,number,num_at_card')
+                ->whereIn('collection_event_id', collect($withoutLines)->pluck('id')->all())
+                ->orderBy('collection_event_id')
+                ->orderBy('position')
+                ->orderBy('id')
+                ->get();
+
+            foreach ($lines->groupBy('collection_event_id') as $eventId => $group) {
+                $result[(string) $eventId] = $group
+                    ->map(fn (CollectionEventInvoice $line): string => $line->invoice->displayNumber().': '.self::formatMoney((float) $line->amount))
+                    ->filter(fn (string $part): bool => $part !== ': 0,00')
+                    ->implode(' · ');
+            }
+        }
+
+        $remaining = $events->filter(fn (CollectionEvent $event): bool => ! isset($result[$event->id]))->values();
+
+        if ($remaining->isNotEmpty()) {
+            $docnums = $remaining
+                ->pluck('erp_docnum')
+                ->filter(fn (mixed $docnum): bool => is_string($docnum) && trim($docnum) !== '')
+                ->map(fn (string $docnum): string => trim($docnum))
+                ->unique()
+                ->values();
+
+            if ($docnums->isNotEmpty()) {
+                $receipts = Receipt::query()
+                    ->whereIn('number', $docnums->all())
+                    ->get(['id', 'number']);
+
+                $applications = ReceiptApplication::query()
+                    ->with('invoice:id,number,num_at_card')
+                    ->whereIn('receipt_id', $receipts->pluck('id')->all())
+                    ->where('invtype', '13')
+                    ->get();
+
+                /** @var array<string, list<string>> $partsByReceipt */
+                $partsByReceipt = [];
+
+                foreach ($applications as $application) {
+                    $invoice = $application->invoice;
+
+                    if (! $invoice instanceof Invoice) {
+                        continue;
+                    }
+
+                    $partsByReceipt[$application->receipt_id][] = $invoice->displayNumber().': '.self::formatMoney((float) $application->applied_amount);
+                }
+
+                /** @var array<string, list<string>> $partsByDocnum */
+                $partsByDocnum = [];
+
+                foreach ($receipts as $receipt) {
+                    $partsByDocnum[(string) $receipt->number] = $partsByReceipt[$receipt->id] ?? [];
+                }
+
+                foreach ($remaining as $event) {
+                    $docnum = trim((string) ($event->erp_docnum ?? ''));
+
+                    if ($docnum === '' || ($partsByDocnum[$docnum] ?? []) === []) {
+                        continue;
+                    }
+
+                    $parts = collect($partsByDocnum[$docnum]);
+                    $ownInvoice = $event->invoice_id !== null ? $event->invoice : null;
+
+                    if ($ownInvoice instanceof Invoice) {
+                        $ownNumber = $ownInvoice->displayNumber();
+                        $alreadyIncluded = $parts->contains(fn (string $part): bool => str_starts_with($part, $ownNumber.':'));
+
+                        if (! $alreadyIncluded) {
+                            $parts->prepend($ownNumber.': '.self::formatMoney((float) $event->amount));
+                        }
+                    }
+
+                    $result[$event->id] = $parts->implode(' · ');
+                }
+            }
+        }
+
+        foreach ($events as $event) {
+            if (isset($result[$event->id])) {
+                continue;
+            }
+
+            $invoice = $event->invoice_id !== null ? $event->invoice : null;
+
+            if ($invoice instanceof Invoice) {
+                $result[$event->id] = $invoice->displayNumber().': '.self::formatMoney((float) $event->amount);
+            }
+        }
+
+        return $result;
+    }
+
+    private static function formatMoney(float $value): string
+    {
+        return number_format($value, 2, ',', '.');
     }
 
     /**
@@ -444,6 +599,7 @@ final class CollectionReportData
      *     number: int,
      *     number_code: string,
      *     invoice: string,
+     *     application: string,
      *     amount: float,
      *     currency: string,
      *     created_at: string,
@@ -460,7 +616,7 @@ final class CollectionReportData
      *     method_label: string
      * }
      */
-    private static function row(CollectionEvent $event, string $invoiceNumbers, mixed $city): array
+    private static function row(CollectionEvent $event, string $invoiceNumbers, string $application, mixed $city): array
     {
         $invoice = $event->getRelation('invoice');
         $cardcode = (string) ($event->flash_cardcode ?? '');
@@ -486,6 +642,7 @@ final class CollectionReportData
             'number' => (int) ($event->number ?? 0),
             'number_code' => (string) ($event->number_code ?? ''),
             'invoice' => $invoiceNumbers,
+            'application' => $application,
             'amount' => (float) $event->amount,
             'currency' => (string) $event->currency,
             'created_at' => $createdAt?->format('d/m/Y H:i') ?? '',

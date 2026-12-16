@@ -47,10 +47,6 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 
     public string $cancelReason = '';
 
-    public bool $showCreateModal = false;
-
-    public string $createInvoiceId = '';
-
     public string $feedback = '';
 
     public string $proofEventId = '';
@@ -62,51 +58,6 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
     public function mount(): void
     {
         Gate::authorize('viewAny', CollectionEvent::class);
-    }
-
-    public function openCreateModal(): void
-    {
-        $user = auth()->user();
-        $membership = $user->currentMembership();
-
-        abort_if($membership === null, 403);
-
-        $tenantId = $membership->tenant_id;
-        abort_unless($user->hasPermissionInTenant($tenantId, Permission::CollectionsCreate), 403);
-
-        $this->createInvoiceId = '';
-        $this->feedback = '';
-        $this->showCreateModal = true;
-        $this->resetValidation();
-    }
-
-    public function closeCreateModal(): void
-    {
-        $this->showCreateModal = false;
-        $this->createInvoiceId = '';
-        $this->resetValidation();
-    }
-
-    public function onCollectionCreated(mixed $collectionCount = 1): void
-    {
-        if (is_array($collectionCount)) {
-            $collectionCount = $collectionCount['collectionCount'] ?? $collectionCount['count'] ?? 1;
-        } elseif (is_object($collectionCount)) {
-            $collectionCount = $collectionCount->collectionCount ?? $collectionCount->count ?? 1;
-        }
-
-        $count = is_numeric($collectionCount) ? (int) $collectionCount : 1;
-
-        if ($count < 1) {
-            $count = 1;
-        }
-
-        $this->showCreateModal = false;
-        $this->createInvoiceId = '';
-        $this->feedback = $count === 1
-            ? 'Cobro registrado correctamente.'
-            : "{$count} cobros registrados correctamente.";
-        $this->resetPage();
     }
 
     public function updated(string $property): void
@@ -381,47 +332,137 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
 @endphp
 
 <div class="space-y-5 sm:space-y-6">
-    <section class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-            <p class="eyebrow">Cartera y cobranzas</p>
-            <h1 class="page-title">Cobranzas</h1>
-            <p class="page-subtitle">Revisión y aceptación de cobros informados por los vendedores.</p>
-        </div>
+    @php
+        $hasCreateActions = $canCreateFlash || $canCreate;
+        $bothCreateActions = $canCreateFlash && $canCreate;
+    @endphp
 
-        <div class="flex flex-col gap-2 sm:flex-row">
-            <a href="{{ route('collections.report') }}" wire:navigate class="btn btn-outline">
-                <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
+    <section aria-labelledby="collections-page-heading"
+        class="relative isolate overflow-hidden rounded-2xl border border-black/[0.07]
+           bg-white px-3 py-2.5 shadow-[0_1px_3px_rgb(0_0_0/0.04)] sm:px-4 sm:py-3">
+        {{-- Sustrato decorativo --}}
+        <div class="pointer-events-none absolute -right-16 -top-16 size-44 rounded-full
+               bg-brand-500/[0.06] blur-3xl"
+            aria-hidden="true"></div>
+        <div class="pointer-events-none absolute -bottom-16 -left-16 size-36 rounded-full
+               bg-emerald-400/[0.05] blur-3xl"
+            aria-hidden="true"></div>
+
+        <div
+            class="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-2.5
+               md:flex md:flex-wrap md:items-center md:gap-2">
+            {{-- ══════════ Identidad del módulo ══════════ --}}
+            <div class="flex min-w-0 items-center gap-2.5 md:mr-auto">
+                <span
+                    class="flex size-8 shrink-0 items-center justify-center rounded-lg
+                       bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-600/10"
                     aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M7 15l4-4 3 3 5-6" />
-                </svg>
-                Reportes
-            </a>
-
-            @if ($hasFilters)
-                <button type="button" wire:click="clearFilters" class="btn btn-outline">
-                    Limpiar filtros
-                </button>
-            @endif
-
-            @if ($canCreateFlash)
-                <a href="{{ route('collections.flash') }}" wire:navigate class="btn btn-outline">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round"
-                            d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+                    <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198
+                           1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0
+                           013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25
+                           M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375
+                           c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125
+                           1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0
+                           0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75
+                           0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
                     </svg>
-                    Cobro Flash
+                </span>
+
+                <div class="min-w-0">
+                    <p class="truncate text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-muted">
+                        Cartera y cobranzas
+                    </p>
+                    <h1 id="collections-page-heading"
+                        class="mt-1 truncate text-[15px] font-semibold leading-tight tracking-tight text-ink sm:text-base">
+                        Cobranzas
+                    </h1>
+                </div>
+            </div>
+
+            {{-- ══════════ Utilidades (Limpiar filtros + Reportes) ══════════ --}}
+            <div class="flex shrink-0 items-center gap-1.5">
+                @if ($hasFilters)
+                    <button type="button" wire:click="clearFilters" wire:loading.attr="disabled"
+                        wire:target="clearFilters" title="Limpiar filtros activos" aria-label="Limpiar filtros"
+                        class="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg
+                           border border-rose-200/80 bg-rose-50/60 px-2 text-xs font-medium
+                           text-rose-700 transition-all hover:border-rose-300 hover:bg-rose-50
+                           active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2
+                           focus-visible:ring-brand-500 disabled:opacity-50 sm:px-2.5">
+                        <svg wire:loading.remove wire:target="clearFilters" class="size-3.5 shrink-0" fill="none"
+                            viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+
+                        <svg wire:loading wire:target="clearFilters" class="size-3.5 shrink-0 animate-spin"
+                            fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                            <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor"
+                                stroke-width="2.5" />
+                            <path class="opacity-80" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
+                                d="M12 3a9 9 0 019 9" />
+                        </svg>
+
+                        <span class="hidden sm:inline">Limpiar filtros</span>
+                    </button>
+                @endif
+
+                <a href="{{ route('collections.report') }}" wire:navigate
+                    class="group inline-flex h-8 items-center justify-center gap-1.5 rounded-lg
+                       border border-black/[0.08] bg-white px-2.5 text-xs font-medium text-ink
+                       shadow-[0_1px_2px_rgb(0_0_0/0.03)] transition-all
+                       hover:border-black/[0.15] hover:bg-[#FAFAF8] active:scale-[0.98]
+                       focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 sm:px-3">
+                    <svg class="size-3.5 shrink-0 text-muted transition-colors group-hover:text-brand-700"
+                        fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M7 15l4-4 3 3 5-6" />
+                    </svg>
+                    <span>Reportes</span>
                 </a>
-            @endif
+            </div>
 
-            @if ($canCreate)
-                <button type="button" wire:click="openCreateModal" class="btn btn-primary">
-                    <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
-                    </svg>
-                    Cobro Regular
-                </button>
+            {{-- ══════════ Acciones de registro (Flash + Regular) ══════════ --}}
+            @if ($hasCreateActions)
+                <span class="hidden h-5 w-px bg-black/[0.08] md:block" aria-hidden="true"></span>
+
+                <div @class([
+                    'col-span-2 grid gap-1.5 md:flex md:items-center md:gap-1.5',
+                    'grid-cols-2' => $bothCreateActions,
+                    'grid-cols-1' => !$bothCreateActions,
+                ])>
+                    @if ($canCreate)
+                        <a href="{{ route('collections.create') }}" wire:navigate
+                            class="inline-flex h-9 min-w-0 items-center justify-center gap-1.5
+                               rounded-lg border border-brand-800/20 bg-brand-700 px-3 text-xs
+                               font-semibold text-white shadow-[0_1px_2px_rgb(0_0_0/0.08)]
+                               transition-all hover:bg-brand-800 active:scale-[0.98]
+                               focus-visible:outline-none focus-visible:ring-2
+                               focus-visible:ring-brand-500 focus-visible:ring-offset-1 md:h-8">
+                            <svg class="size-3.5 shrink-0 text-white/90" fill="none" stroke="currentColor"
+                                stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                            </svg>
+                            <span class="truncate">Cobro Regular</span>
+                        </a>
+                    @endif
+                    @if ($canCreateFlash)
+                        <a href="{{ route('collections.flash') }}" wire:navigate
+                            class="group inline-flex h-9 min-w-0 items-center justify-center gap-1.5
+                               rounded-lg border border-amber-500/25 bg-amber-50/50 px-3 text-xs
+                               font-semibold text-ink shadow-[0_1px_2px_rgb(0_0_0/0.02)]
+                               transition-all hover:border-amber-500/40 hover:bg-amber-50
+                               active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2
+                               focus-visible:ring-brand-500 md:h-8">
+                            <svg class="size-3.5 shrink-0 text-amber-600 transition-transform duration-150 group-hover:scale-110"
+                                fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"
+                                aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round"
+                                    d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
+                            </svg>
+                            <span class="truncate">Cobro Flash</span>
+                        </a>
+                    @endif
+                </div>
             @endif
         </div>
     </section>
@@ -438,52 +479,291 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         </div>
     @endif
 
-    <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <article class="stat">
-            <p class="stat-label">En revisión</p>
-            <p class="stat-value text-amber-700">{{ number_format($summary->sum('pending_count'), 0, ',', '.') }}</p>
-        </article>
+    @php
+        // ── Resumen por estado ──
+        $statusStats = [
+            [
+                'key' => 'pending',
+                'label' => 'En revisión',
+                'count' => (int) $summary->sum('pending_count'),
+                'bar' => 'bg-amber-400',
+                'box' => 'bg-amber-50 text-amber-700 ring-amber-600/15',
+                'value' => 'text-amber-700',
+                'icon' => 'M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z',
+            ],
+            [
+                'key' => 'accepted',
+                'label' => 'Aceptados',
+                'count' => (int) $summary->sum('accepted_count'),
+                'bar' => 'bg-emerald-500',
+                'box' => 'bg-emerald-50 text-emerald-700 ring-emerald-600/15',
+                'value' => 'text-emerald-700',
+                'icon' => 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
+            ],
+            [
+                'key' => 'rejected',
+                'label' => 'Rechazados',
+                'count' => (int) $summary->sum('rejected_count'),
+                'bar' => 'bg-rose-500',
+                'box' => 'bg-rose-50 text-rose-700 ring-rose-600/15',
+                'value' => 'text-rose-700',
+                'icon' => 'M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
+            ],
+            [
+                'key' => 'cancelled',
+                'label' => 'Anulados',
+                'count' => (int) $summary->sum('cancelled_count'),
+                'bar' => 'bg-neutral-400',
+                'box' => 'bg-black/[0.04] text-neutral-600 ring-black/[0.06]',
+                'value' => 'text-neutral-600',
+                'icon' =>
+                    'M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636',
+            ],
+        ];
 
-        <article class="stat">
-            <p class="stat-label">Aceptados</p>
-            <p class="stat-value text-emerald-700">{{ number_format($summary->sum('accepted_count'), 0, ',', '.') }}</p>
-        </article>
+        $statusTotal = array_sum(array_column($statusStats, 'count'));
 
-        <article class="stat">
-            <p class="stat-label">Rechazados</p>
-            <p class="stat-value text-rose-700">{{ number_format($summary->sum('rejected_count'), 0, ',', '.') }}</p>
-        </article>
+        // ── Clases compartidas de los filtros ──
+        $fLabel = 'mb-1 block text-[11px] font-medium text-muted';
+        $fControl = 'h-10 w-full min-w-0 rounded-lg text-base md:h-9 md:text-[13px]';
+        $fTargets = 'search,status,sellerId,currency,from,to';
+    @endphp
 
-        <article class="stat">
-            <p class="stat-label">Anulados</p>
-            <p class="stat-value text-neutral-600">{{ number_format($summary->sum('cancelled_count'), 0, ',', '.') }}
-            </p>
-        </article>
+    {{-- ══════════ Resumen por estado + total aceptado ══════════ --}}
+    <section aria-labelledby="collections-summary-heading"
+        class="min-w-0 overflow-hidden rounded-2xl border border-black/[0.07]
+           bg-white shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
+        <header
+            class="flex items-center justify-between gap-2 border-b border-black/[0.06]
+               bg-[#FAFAF8]/70 px-3 py-2.5 sm:px-4">
+            <div class="flex min-w-0 items-center gap-2.5">
+                <span
+                    class="flex size-8 shrink-0 items-center justify-center rounded-lg
+                       bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-600/10"
+                    aria-hidden="true">
+                    <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7">
+                        <path stroke-linecap="round" stroke-linejoin="round"
+                            d="M10.5 6a7.5 7.5 0 107.5 7.5h-7.5V6z" />
+                        <path stroke-linecap="round" stroke-linejoin="round"
+                            d="M13.5 10.5H21A7.5 7.5 0 0013.5 3v7.5z" />
+                    </svg>
+                </span>
 
-        <article class="stat">
-            <p class="stat-label">Total aceptado</p>
-            <div class="mt-2 space-y-1">
-                @forelse ($summary as $row)
-                    <p wire:key="summary-{{ $row->currency }}" class="text-lg font-semibold text-ink">
-                        {{ $row->currency }} {{ $money($row->accepted_total) }}</p>
-                @empty
-                    <p class="text-lg font-semibold text-muted">—</p>
-                @endforelse
+                <h2 id="collections-summary-heading"
+                    class="min-w-0 truncate text-[13px] font-semibold text-ink sm:text-sm">
+                    Resumen por estado
+                </h2>
             </div>
-        </article>
+
+            <span
+                class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-black/[0.06]
+                   bg-white px-2 py-1 text-[11px] font-medium text-muted">
+                <span class="font-semibold tabular-nums text-ink">
+                    {{ number_format($statusTotal, 0, ',', '.') }}
+                </span>
+                {{ $statusTotal === 1 ? 'cobro' : 'cobros' }}
+            </span>
+        </header>
+
+        <div class="grid min-w-0 gap-3 p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_15.5rem]">
+
+            {{-- Distribución + estados --}}
+            <div class="min-w-0 space-y-2.5">
+
+                @if ($statusTotal > 0)
+                    <div class="flex h-1.5 overflow-hidden rounded-full bg-black/[0.06]
+                           ring-1 ring-inset ring-black/[0.04]"
+                        role="img" aria-label="Distribución de cobros por estado">
+                        @foreach ($statusStats as $stat)
+                            @if ($stat['count'] > 0)
+                                <div wire:key="summary-seg-{{ $stat['key'] }}"
+                                    class="{{ $stat['bar'] }} transition-[flex] duration-300 ease-out"
+                                    style="flex: {{ $stat['count'] }} 1 0%"></div>
+                            @endif
+                        @endforeach
+                    </div>
+                @endif
+
+                <dl class="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    @foreach ($statusStats as $stat)
+                        @php
+                            $statPct = $statusTotal > 0 ? (int) round(($stat['count'] / $statusTotal) * 100) : 0;
+                            $statActive = ($status ?? '') === $stat['key'];
+                        @endphp
+
+                        <div wire:key="summary-stat-{{ $stat['key'] }}" @class([
+                            'min-w-0 rounded-lg border p-2.5 transition-colors',
+                            'border-black/[0.06] bg-[#FAFAF8]/50 hover:border-black/[0.10] hover:bg-white' => !$statActive,
+                            'border-brand-500/40 bg-brand-50/40 ring-1 ring-brand-500/20' => $statActive,
+                        ])>
+                            <dt class="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+                                <span
+                                    class="inline-flex size-5 shrink-0 items-center justify-center
+                                       rounded-md ring-1 ring-inset {{ $stat['box'] }}"
+                                    aria-hidden="true">
+                                    <svg class="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                                        stroke-width="2.2">
+                                        <path stroke-linecap="round" stroke-linejoin="round"
+                                            d="{{ $stat['icon'] }}" />
+                                    </svg>
+                                </span>
+
+                                <span class="truncate">{{ $stat['label'] }}</span>
+
+                                @if ($statActive)
+                                    <span class="sr-only">(filtro activo)</span>
+                                @endif
+                            </dt>
+
+                            <dd class="mt-1.5 flex items-baseline justify-between gap-1.5">
+                                <span class="text-lg font-semibold leading-none tabular-nums {{ $stat['value'] }}">
+                                    {{ number_format($stat['count'], 0, ',', '.') }}
+                                </span>
+
+                                <span class="text-[10px] tabular-nums text-muted">
+                                    {{ $statPct }}%
+                                </span>
+                            </dd>
+                        </div>
+                    @endforeach
+                </dl>
+            </div>
+
+            {{-- Total aceptado --}}
+            <aside aria-labelledby="collections-accepted-heading"
+                class="min-w-0 rounded-xl border border-emerald-600/10 bg-emerald-50/60 px-3 py-2.5">
+                <div class="flex items-center justify-between gap-2">
+                    <h3 id="collections-accepted-heading"
+                        class="text-[11px] font-semibold uppercase tracking-[0.08em] text-emerald-800">
+                        Total aceptado
+                    </h3>
+
+                    <span
+                        class="flex size-6 shrink-0 items-center justify-center rounded-md
+                           bg-white/80 text-emerald-700 ring-1 ring-inset ring-emerald-600/10"
+                        aria-hidden="true">
+                        <svg class="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                            stroke-width="1.7">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198
+                               1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0
+                               013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25
+                               M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375
+                               c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125
+                               1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0
+                               0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75
+                               0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
+                        </svg>
+                    </span>
+                </div>
+
+                <div class="mt-1.5 divide-y divide-emerald-600/10">
+                    @forelse ($summary as $row)
+                        <div wire:key="summary-{{ $row->currency }}"
+                            class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 py-1.5">
+                            <span
+                                class="shrink-0 rounded-md bg-white/80 px-1.5 py-0.5 text-[10px]
+                                   font-semibold uppercase tracking-wide text-emerald-800
+                                   ring-1 ring-inset ring-emerald-600/10">
+                                {{ $row->currency }}
+                            </span>
+
+                            <span
+                                class="ml-auto min-w-0 text-right text-base font-semibold tracking-tight
+                                   tabular-nums text-ink [overflow-wrap:anywhere]"
+                                title="{{ $row->currency }} {{ $money($row->accepted_total) }}">
+                                {{ $money($row->accepted_total) }}
+                            </span>
+                        </div>
+                    @empty
+                        <p class="py-2 text-xs text-muted">Sin montos aceptados.</p>
+                    @endforelse
+                </div>
+            </aside>
+        </div>
     </section>
 
-    <section class="card p-4 sm:p-6">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
-            <div class="xl:col-span-2">
-                <label for="collections-search" class="label">Buscar</label>
-                <input id="collections-search" type="search" wire:model.live.debounce.400ms="search"
-                    placeholder="Factura, cliente, DocNum" class="input">
+    {{-- ══════════ Filtros ══════════ --}}
+    <section aria-labelledby="collections-filters-heading"
+        class="min-w-0 overflow-hidden rounded-2xl border border-black/[0.07]
+           bg-white shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
+        <header
+            class="flex items-center justify-between gap-2 border-b border-black/[0.06]
+               bg-[#FAFAF8]/70 px-3 py-2 sm:px-4">
+            <div class="flex min-w-0 items-center gap-2.5">
+                <span
+                    class="flex size-8 shrink-0 items-center justify-center rounded-lg
+                       bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-600/10"
+                    aria-hidden="true">
+                    <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                        stroke-width="1.7">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h9m4 0h3M4 17h3m4 0h9" />
+                        <circle cx="15" cy="7" r="2" />
+                        <circle cx="9" cy="17" r="2" />
+                    </svg>
+                </span>
+
+                <h2 id="collections-filters-heading" class="text-[13px] font-semibold text-ink sm:text-sm">
+                    Filtros
+                </h2>
+
+                @if ($hasFilters)
+                    <span
+                        class="inline-flex items-center gap-1.5 rounded-md bg-brand-50 px-1.5 py-0.5
+                           text-[10px] font-semibold text-brand-800 ring-1 ring-inset ring-brand-600/15">
+                        <span class="size-1.5 rounded-full bg-brand-500" aria-hidden="true"></span>
+                        Activos
+                    </span>
+                @endif
             </div>
 
-            <div>
-                <label for="collections-status" class="label">Estado</label>
-                <select id="collections-status" wire:model.live="status" class="select">
+            <span wire:loading.delay wire:target="{{ $fTargets }}" role="status"
+                class="shrink-0 text-[11px] font-medium text-muted">
+                <span class="inline-flex items-center gap-1.5">
+                    <svg class="size-3 motion-safe:animate-spin" fill="none" viewBox="0 0 24 24"
+                        aria-hidden="true">
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3"
+                            class="opacity-20" />
+                        <path d="M12 3a9 9 0 019 9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+                    </svg>
+                    Actualizando…
+                </span>
+            </span>
+        </header>
+
+        <div class="grid grid-cols-2 gap-2.5 p-3 sm:p-4 md:flex md:flex-wrap md:items-end">
+
+            {{-- Buscar --}}
+            <div class="col-span-2 min-w-0 md:flex-[2_1_14rem]">
+                <label for="collections-search" class="{{ $fLabel }}">Buscar</label>
+
+                <div class="relative">
+                    <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted"
+                        aria-hidden="true">
+                        <svg wire:loading.remove wire:target="search" class="size-4" fill="none"
+                            viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+                        </svg>
+
+                        <svg wire:loading wire:target="search" class="size-4 motion-safe:animate-spin" fill="none"
+                            viewBox="0 0 24 24">
+                            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5"
+                                class="opacity-20" />
+                            <path d="M12 3a9 9 0 019 9" stroke="currentColor" stroke-width="2.5"
+                                stroke-linecap="round" />
+                        </svg>
+                    </span>
+
+                    <input id="collections-search" type="search" wire:model.live.debounce.400ms="search"
+                        placeholder="Factura, cliente, DocNum" autocomplete="off"
+                        class="input {{ $fControl }} pl-9">
+                </div>
+            </div>
+
+            {{-- Estado --}}
+            <div class="min-w-0 md:flex-[1_1_8rem]">
+                <label for="collections-status" class="{{ $fLabel }}">Estado</label>
+                <select id="collections-status" wire:model.live="status" class="select {{ $fControl }}">
                     <option value="">Todos</option>
                     <option value="pending">En revisión</option>
                     <option value="accepted">Aceptado</option>
@@ -492,38 +772,53 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                 </select>
             </div>
 
+            {{-- Vendedor --}}
             @if ($sellers->isNotEmpty())
-                <div>
-                    <label for="collections-seller" class="label">Vendedor</label>
-                    <select id="collections-seller" wire:model.live="sellerId" class="select">
+                <div class="min-w-0 md:flex-[1_1_8rem]">
+                    <label for="collections-seller" class="{{ $fLabel }}">Vendedor</label>
+                    <select id="collections-seller" wire:model.live="sellerId" class="select {{ $fControl }}">
                         <option value="">Todos</option>
                         @foreach ($sellers as $seller)
                             <option wire:key="seller-option-{{ $seller->id }}" value="{{ $seller->id }}">
-                                {{ $seller->name }}</option>
+                                {{ $seller->name }}
+                            </option>
                         @endforeach
                     </select>
                 </div>
             @endif
 
-            <div>
-                <label for="collections-currency" class="label">Moneda</label>
-                <select id="collections-currency" wire:model.live="currency" class="select">
+            {{-- Moneda (ocupa la fila completa en móvil si hay vendedor, para no dejar huecos) --}}
+            <div @class([
+                'min-w-0 md:flex-[1_1_8rem]',
+                'col-span-2' => $sellers->isNotEmpty(),
+            ])>
+                <label for="collections-currency" class="{{ $fLabel }}">Moneda</label>
+                <select id="collections-currency" wire:model.live="currency" class="select {{ $fControl }}">
                     <option value="">Todas</option>
                     @foreach ($currencies as $currencyOption)
                         <option wire:key="currency-option-{{ $currencyOption }}" value="{{ $currencyOption }}">
-                            {{ $currencyOption }}</option>
+                            {{ $currencyOption }}
+                        </option>
                     @endforeach
                 </select>
             </div>
 
-            <div>
-                <label for="collections-from" class="label">Desde</label>
-                <input id="collections-from" type="date" wire:model.live="from" class="input">
-            </div>
+            {{-- Periodo --}}
+            <div
+                class="col-span-2 grid min-w-0
+                   grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))]
+                   gap-2.5 md:flex-[2_1_18rem]">
+                <div class="min-w-0">
+                    <label for="collections-from" class="{{ $fLabel }}">Desde</label>
+                    <input id="collections-from" type="date" wire:model.live="from"
+                        class="input {{ $fControl }} tabular-nums">
+                </div>
 
-            <div>
-                <label for="collections-to" class="label">Hasta</label>
-                <input id="collections-to" type="date" wire:model.live="to" class="input">
+                <div class="min-w-0">
+                    <label for="collections-to" class="{{ $fLabel }}">Hasta</label>
+                    <input id="collections-to" type="date" wire:model.live="to"
+                        class="input {{ $fControl }} tabular-nums">
+                </div>
             </div>
         </div>
     </section>
@@ -1123,7 +1418,8 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                         <p class="mt-0.5 font-mono text-[11px] text-black/40">{{ $event->number_code ?? '—' }}</p>
                     </div>
                     <div class="shrink-0 text-right">
-                        <p class="text-sm font-semibold text-ink">{{ $event->currency }} {{ $money($event->amount) }}
+                        <p class="text-sm font-semibold text-ink">{{ $event->currency }}
+                            {{ $money($event->amount) }}
                         </p>
                         <span
                             class="badge mt-1 {{ $statusClasses[$event->status->value] ?? 'bg-black/[0.04] text-muted' }}">
@@ -1241,32 +1537,5 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         <section class="card p-3">
             {{ $events->links('components.pagination') }}
         </section>
-    @endif
-
-    @if ($showCreateModal)
-        <div class="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-            role="dialog" aria-modal="true" aria-labelledby="create-collection-title"
-            wire:click.self="closeCreateModal" wire:keydown.escape.window="closeCreateModal">
-            <div
-                class="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-3xl bg-surface shadow-pop sm:rounded-3xl">
-                <header class="flex items-start justify-between gap-3 border-b border-line px-5 py-4 sm:px-6">
-                    <div>
-                        <h2 id="create-collection-title" class="text-lg font-semibold text-ink">
-                            Registrar cobro
-                        </h2>
-                    </div>
-
-                    <button type="button" wire:click="closeCreateModal"
-                        class="text-sm font-medium text-muted transition hover:text-ink">
-                        X
-                    </button>
-                </header>
-
-                <div class="overflow-y-auto p-5 sm:p-6">
-                    <livewire:pages::collection-create :invoice="$createInvoiceId" :embedded="true"
-                        @collection-created="onCollectionCreated" />
-                </div>
-            </div>
-        </div>
     @endif
 </div>

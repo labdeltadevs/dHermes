@@ -65,6 +65,7 @@ final class RegisterFlashCollection
                         ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'mixed_group_id' => ['nullable', 'uuid'],
             'delivery_note_number' => DeliveryNote::rule(),
         ])->validate();
 
@@ -122,6 +123,10 @@ final class RegisterFlashCollection
             $voucherCode = null;
         }
 
+        $mixedGroupId = isset($validated['mixed_group_id']) && is_string($validated['mixed_group_id']) && $validated['mixed_group_id'] !== ''
+            ? $validated['mixed_group_id']
+            : null;
+
         if (Carbon::parse($validated['collected_on'])->startOfDay()->isAfter(now()->startOfDay())) {
             throw ValidationException::withMessages([
                 'collected_on' => 'La fecha de cobro no puede ser posterior a hoy.',
@@ -132,7 +137,7 @@ final class RegisterFlashCollection
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $tenant, $tenantId, $validated, $paymentMethod, $voucherCode, $deliveredById, $cardcode, $flashInvoiceNumberNormalized, $deliveryNoteNumber, $proof, $storage, $autoAccept, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $tenant, $tenantId, $validated, $paymentMethod, $voucherCode, $deliveredById, $cardcode, $flashInvoiceNumberNormalized, $deliveryNoteNumber, $proof, $storage, $autoAccept, $mixedGroupId, &$storedPath): CollectionEvent {
                 $collectionEvent = CollectionEvent::create([
                     ...app(CollectionNumberAllocator::class)->next($tenantId),
                     'tenant_id' => $tenantId,
@@ -152,6 +157,7 @@ final class RegisterFlashCollection
                     'reviewed_at' => $autoAccept ? now() : null,
                     'notes' => $validated['notes'] ?? null,
                     'voucher_code' => $voucherCode,
+                    'mixed_group_id' => $mixedGroupId,
                     'delivery_note_number' => $deliveryNoteNumber,
                 ]);
 
@@ -176,6 +182,7 @@ final class RegisterFlashCollection
                         'payment_method' => $collectionEvent->payment_method->value,
                         'delivered_by_user_id' => $collectionEvent->delivered_by_user_id,
                         'voucher_code' => $collectionEvent->voucher_code,
+                        'mixed_group_id' => $collectionEvent->mixed_group_id,
                         'delivery_note_number' => $collectionEvent->delivery_note_number,
                         'has_proof' => $collectionEvent->proof_path !== null,
                         'auto_accepted' => $autoAccept,

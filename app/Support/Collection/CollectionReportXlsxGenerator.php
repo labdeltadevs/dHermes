@@ -55,14 +55,14 @@ final class CollectionReportXlsxGenerator
         'Ciudad',
         'Método de pago',
         'Id. voucher',
-        'Moneda',
+        'Aplicación',
         'Monto',
         'Fecha / hora de registro',
         'Estado',
         'Entregado Por',
     ];
 
-    private const DETAIL_WIDTHS = [20, 34, 26, 16, 34, 24, 18, 18, 22, 10, 14, 22, 16, 24];
+    private const DETAIL_WIDTHS = [20, 34, 26, 16, 34, 24, 18, 18, 22, 44, 14, 22, 16, 24];
 
     /**
      * @param  Collection<int, CollectionEvent>  $events
@@ -167,7 +167,7 @@ final class CollectionReportXlsxGenerator
             $this->text($sheet, 'G'.$rowNumber, $row['city'] !== '' ? $row['city'] : 'Sin ciudad');
             $this->text($sheet, 'H'.$rowNumber, $row['method_label']);
             $this->text($sheet, 'I'.$rowNumber, $row['voucher']);
-            $this->text($sheet, 'J'.$rowNumber, $row['currency']);
+            $this->text($sheet, 'J'.$rowNumber, $row['application']);
 
             $sheet->setCellValueExplicit('K'.$rowNumber, $row['amount'], DataType::TYPE_NUMERIC);
 
@@ -207,7 +207,7 @@ final class CollectionReportXlsxGenerator
             'alignment' => ['horizontal' => Alignment::HORIZONTAL_RIGHT],
         ]);
 
-        foreach (range($firstRow, $lastRow, 2) as $alternateRow) {
+        for ($alternateRow = $firstRow; $alternateRow <= $lastRow; $alternateRow += 2) {
             $sheet->getStyle('A'.$alternateRow.':'.$lastColumn.$alternateRow)->getFill()
                 ->setFillType(Fill::FILL_SOLID)
                 ->getStartColor()->setARGB(self::ALTERNATE);

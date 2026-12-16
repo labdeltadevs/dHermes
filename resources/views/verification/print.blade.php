@@ -308,6 +308,20 @@
                 <div class="col"><span class="l">Voucher</span><span
                         class="v">{{ $subject->voucher_code ?? '—' }}</span></div>
             </div>
+            @if ($subject->isMixed())
+                <div class="line">
+                    <span class="l">PAGO:</span>
+                    <span class="v left">{{ $subject->mixedPosition() }}/{{ $subject->mixedCount() }} · Total conjunto:
+                        {{ $subject->currency }} {{ $money($subject->mixedTotal()) }}</span>
+                </div>
+            @endif
+            @foreach ($subject->applicationLines() as $applicationLine)
+                <div class="line">
+                    <span class="l">APLICACIÓN:</span>
+                    <span class="v left">{{ $applicationLine['invoice_number'] }}:
+                        {{ $subject->currency }} {{ $money($applicationLine['amount']) }}</span>
+                </div>
+            @endforeach
             @if ($subject->deliveryNoteSummary())
             <div class="line">
                 <span class="l">REMISIÓN:</span>

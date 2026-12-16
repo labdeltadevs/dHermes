@@ -32,18 +32,40 @@ final class RegisterCollectionBlock
      * Registra un cobro regular que puede cubrir una o varias facturas.
      *
      * Con una sola factura se respeta el monto y el tipo indicados. Con dos o
-     * más facturas el bloque es siempre por el total: cada línea cobra el
-     * saldo completo de su factura, todas pertenecen al mismo cliente y a la
-     * misma moneda, y el total se calcula en el servidor.
+     * más facturas, si no se indica «amount» el bloque cobra el saldo completo
+     * de cada factura; si se indica, cobra ese monto repartido FIFO (orden
+     * canónico: vencimiento, número, id) sobre el disponible de cada factura
+     * (saldo menos cobros sin conciliar). Todas pertenecen al mismo cliente y
+     * a la misma moneda, y «expected_total» debe coincidir con la suma de
+     * saldos del bloque. El tipo (total/parcial) se calcula: es total solo
+     * cuando el monto aplicado iguala la suma de saldos.
      *
      * @param  list<string>  $invoiceIds
      * @param  array<string, mixed>  $data
      */
-    public function handle(User $seller, array $invoiceIds, array $data): CollectionEvent
+    public function handle(User $seller, array $invoiceIds, array $data, string $idempotencyKey = ''): CollectionEvent
     {
         $tenantId = $seller->currentTenantId();
 
         abort_if($tenantId === null, 403);
+
+        // Generar clave de idempotencia si no viene (solo en formularios web)
+        if ($idempotencyKey === '') {
+            $idempotencyKey = bin2hex(random_bytes(32));
+        }
+
+        // Normalizar importes a 2 decimales ANTES de validación (evita que valores
+        // de 6 decimales del cast BD desencadenen validation.decimal). Decisión
+        // explícita del usuario: valores con 3+ decimales se redondean, no se rechazan.
+        if (isset($data['amount']) && is_numeric($data['amount'])) {
+            $data['amount'] = bcadd(number_format((float) $data['amount'], 2, '.', ''), '0', 2);
+        }
+        if (isset($data['local_amount']) && is_numeric($data['local_amount'])) {
+            $data['local_amount'] = bcadd(number_format((float) $data['local_amount'], 2, '.', ''), '0', 2);
+        }
+        if (isset($data['expected_total']) && is_numeric($data['expected_total'])) {
+            $data['expected_total'] = bcadd(number_format((float) $data['expected_total'], 2, '.', ''), '0', 2);
+        }
 
         $normalizedIds = $this->normalizeInvoiceIds($invoiceIds);
         $isBlock = count($normalizedIds) > 1;
@@ -75,6 +97,7 @@ final class RegisterCollectionBlock
                         ->whereNotIn('status', CollectionStatus::nonVoucherBlocking())),
             ],
             'proof' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'mixed_group_id' => ['nullable', 'uuid'],
             'delivery_notes' => ['nullable', 'array'],
             'delivery_notes.*' => DeliveryNote::rule(),
         ])->validate();
@@ -90,13 +113,11 @@ final class RegisterCollectionBlock
             ? $kindValue
             : CollectionKind::from((string) $kindValue);
 
-        if ($isBlock) {
-            if ($kind !== CollectionKind::Full) {
-                throw ValidationException::withMessages([
-                    'kind' => 'Un bloque de varias facturas solo admite cobro total.',
-                ]);
-            }
+        $mixedGroupId = isset($validated['mixed_group_id']) && is_string($validated['mixed_group_id']) && $validated['mixed_group_id'] !== ''
+            ? $validated['mixed_group_id']
+            : null;
 
+        if ($isBlock) {
             if (! isset($validated['expected_total']) || $validated['expected_total'] === '') {
                 throw ValidationException::withMessages([
                     'expected_total' => 'Confirma el total del bloque antes de registrar el cobro.',
@@ -211,7 +232,21 @@ final class RegisterCollectionBlock
         $storedPath = null;
 
         try {
-            return DB::transaction(function () use ($seller, $tenant, $tenantId, $invoices, $normalizedIds, $isBlock, $singleAmount, $kind, $paymentMethod, $currency, $deliveredById, $voucherCode, $voucherItem, $validated, $autoAccept, $proof, $storage, $deliveryNotes, &$storedPath): CollectionEvent {
+            return DB::transaction(function () use ($seller, $tenant, $tenantId, $invoices, $normalizedIds, $isBlock, $singleAmount, $kind, $paymentMethod, $currency, $deliveredById, $voucherCode, $voucherItem, $validated, $autoAccept, $proof, $storage, $deliveryNotes, $mixedGroupId, $idempotencyKey, &$storedPath): CollectionEvent {
+                // Idempotencia: si ya existe un evento con esta clave, lanzar excepción para que el caller muestre mensaje
+                $existing = CollectionEvent::query()
+                    ->withoutGlobalScope('tenant')
+                    ->where('tenant_id', $tenantId)
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->first();
+
+                if ($existing) {
+                    // Ya fue registrado: lanzar excepción para que el caller muestre mensaje y redirija
+                    throw ValidationException::withMessages([
+                        'idempotency_duplicate' => 'Este cobro ya había sido registrado. Por favor, vuelve a la lista de cobranzas.',
+                    ]);
+                }
+
                 $lockedById = Invoice::query()
                     ->withoutGlobalScope('tenant')
                     ->where('tenant_id', $tenantId)
@@ -223,6 +258,7 @@ final class RegisterCollectionBlock
 
                 $lineAmounts = [];
                 $total = '0.000000';
+                $balancesTotal = '0.000000';
 
                 foreach ($invoices as $invoice) {
                     $locked = $lockedById->get($invoice->id);
@@ -233,45 +269,94 @@ final class RegisterCollectionBlock
                         ]);
                     }
 
-                    if ($isBlock) {
-                        $lineAmount = $this->moneyString($locked->balance);
-                    } elseif ($singleAmount !== null) {
-                        $lineAmount = $singleAmount;
-                    } else {
-                        throw ValidationException::withMessages([
-                            'amount' => 'El monto es obligatorio.',
-                        ]);
-                    }
-
-                    $lineAmounts[$locked->id] = $lineAmount;
-                    $total = bcadd($total, $lineAmount, 6);
+                    $balancesTotal = bcadd($balancesTotal, $this->moneyString($locked->balance), 6);
                 }
 
                 if ($isBlock) {
                     $expectedTotal = $this->moneyString($validated['expected_total']);
 
-                    if ($this->moneyDiffers($expectedTotal, $total)) {
+                    if ($this->moneyDiffers($expectedTotal, $balancesTotal)) {
                         throw ValidationException::withMessages([
                             'invoices' => 'El total del bloque cambió porque una factura modificó su saldo. Revisa las facturas seleccionadas.',
                         ]);
                     }
 
+                    $target = $singleAmount ?? $balancesTotal;
+
                     $pendingByInvoice = app(PendingCollectionQuery::class)->amountsByInvoice($normalizedIds, $tenantId);
 
-                    foreach ($pendingByInvoice as $pendingAmount) {
-                        if ($pendingAmount > 0.000001) {
+                    $availableByInvoice = [];
+                    $availableTotal = '0.000000';
+                    $hasPending = false;
+
+                    foreach ($invoices as $invoice) {
+                        $locked = $lockedById->get($invoice->id);
+                        $pending = $this->moneyString($pendingByInvoice[$invoice->id] ?? 0.0);
+
+                        if (bccomp($pending, '0.000001', 6) > 0) {
+                            $hasPending = true;
+                        }
+
+                        $available = bcsub($this->moneyString($locked->balance), $pending, 6);
+
+                        if (bccomp($available, '0.000000', 6) < 0) {
+                            $available = '0.000000';
+                        }
+
+                        $availableByInvoice[$invoice->id] = $available;
+                        $availableTotal = bcadd($availableTotal, $available, 6);
+                    }
+
+                    if (bccomp($target, $availableTotal, 6) > 0) {
+                        if ($hasPending && $this->moneyDiffers($target, $availableTotal) && bccomp($target, $balancesTotal, 6) === 0) {
                             throw ValidationException::withMessages([
                                 'invoices' => 'Una de las facturas ya tiene un cobro pendiente de conciliación.',
                             ]);
                         }
+
+                        throw ValidationException::withMessages([
+                            'amount' => 'El monto supera el saldo disponible tras los cobros pendientes de estas facturas.',
+                        ]);
                     }
+
+                    // Reparto FIFO sobre el disponible, en el orden canónico
+                    // ya resuelto por resolveInvoices().
+                    $remaining = $target;
+
+                    foreach ($invoices as $invoice) {
+                        if (bccomp($remaining, '0.000000', 6) <= 0) {
+                            break;
+                        }
+
+                        $available = $availableByInvoice[$invoice->id] ?? '0.000000';
+                        $lineAmount = bccomp($available, $remaining, 6) >= 0 ? $remaining : $available;
+
+                        if (bccomp($lineAmount, '0.000000', 6) > 0) {
+                            $lineAmounts[$invoice->id] = $lineAmount;
+                            $total = bcadd($total, $lineAmount, 6);
+                            $remaining = bcsub($remaining, $lineAmount, 6);
+                        }
+                    }
+
+                    $kind = $this->moneyDiffers($total, $balancesTotal)
+                        ? CollectionKind::Partial
+                        : CollectionKind::Full;
                 } else {
+                    if ($singleAmount === null) {
+                        throw ValidationException::withMessages([
+                            'amount' => 'El monto es obligatorio.',
+                        ]);
+                    }
+
                     $this->assertSingleAmount(
                         $lockedById->get($invoices->first()->id) ?? $invoices->first(),
                         $this->moneyString($singleAmount),
                         $kind,
                         $tenantId,
                     );
+
+                    $lineAmounts[$invoices->first()->id] = $singleAmount;
+                    $total = $singleAmount;
                 }
 
                 $localAmount = $validated['local_amount'] ?? null;
@@ -280,11 +365,12 @@ final class RegisterCollectionBlock
                     $localAmount = $total;
                 }
 
-                $principal = $invoices->firstOrFail();
+                $principal = $invoices->first(fn (Invoice $invoice): bool => isset($lineAmounts[$invoice->id])) ?? $invoices->firstOrFail();
 
                 $collectionEvent = CollectionEvent::create([
                     ...app(CollectionNumberAllocator::class)->next($tenantId),
                     'tenant_id' => $tenantId,
+                    'idempotency_key' => $idempotencyKey,
                     'invoice_id' => $principal->id,
                     'seller_user_id' => $seller->id,
                     'delivered_by_user_id' => $deliveredById,
@@ -302,6 +388,7 @@ final class RegisterCollectionBlock
                         : null,
                     'voucher_code' => $voucherCode,
                     'voucher_item' => $voucherItem,
+                    'mixed_group_id' => $mixedGroupId,
                 ]);
 
                 // Procesar notas de remisión: crear/actualizar invoice_delivery_notes y obtener IDs
@@ -322,21 +409,24 @@ final class RegisterCollectionBlock
                             ->first();
 
                         if ($existing) {
-                            // Corrección libre: actualizar nota existente
-                            $oldNumber = $existing->number;
-                            $existing->update([
-                                'number' => $note,
-                                'created_by_user_id' => $seller->id,
-                            ]);
+                            // Sin cambio (p. ej. el segundo evento de un cobro
+                            // alterno): no se actualiza ni se audita de nuevo.
+                            if ((string) $existing->number !== $note) {
+                                $oldNumber = (string) $existing->number;
+                                $existing->update([
+                                    'number' => $note,
+                                    'created_by_user_id' => $seller->id,
+                                ]);
 
-                            app(AuditLogger::class)->record(
-                                $tenantId,
-                                'invoice_delivery_note.updated',
-                                InvoiceDeliveryNote::class,
-                                $existing->id,
-                                ['old_number' => $oldNumber, 'new_number' => $note, 'invoice_id' => $invoiceId],
-                                $seller,
-                            );
+                                app(AuditLogger::class)->record(
+                                    $tenantId,
+                                    'invoice_delivery_note.updated',
+                                    InvoiceDeliveryNote::class,
+                                    $existing->id,
+                                    ['old_number' => $oldNumber, 'new_number' => $note, 'invoice_id' => $invoiceId],
+                                    $seller,
+                                );
+                            }
 
                             $deliveryNoteData[$invoiceId] = ['id' => $existing->id, 'number' => $note];
                         } else {
@@ -366,6 +456,10 @@ final class RegisterCollectionBlock
                 $position = 1;
 
                 foreach ($invoices as $invoice) {
+                    if (! isset($lineAmounts[$invoice->id])) {
+                        continue;
+                    }
+
                     $dnote = $deliveryNoteData[$invoice->id] ?? null;
                     $lineRows[] = [
                         'tenant_id' => $tenantId,
@@ -400,6 +494,7 @@ final class RegisterCollectionBlock
                         'payment_method' => $collectionEvent->payment_method->value,
                         'delivered_by_user_id' => $collectionEvent->delivered_by_user_id,
                         'voucher_code' => $collectionEvent->voucher_code,
+                        'mixed_group_id' => $collectionEvent->mixed_group_id,
                         'has_proof' => $collectionEvent->proof_path !== null,
                         'auto_accepted' => $autoAccept,
                         'delivery_notes' => $auditDeliveryNotes,
@@ -522,10 +617,10 @@ final class RegisterCollectionBlock
      */
     private function moneyDiffers(string $left, string $right): bool
     {
-        $difference = bcsub($left, $right, 6);
+        $difference = bcsub($left, $right, 2);
 
-        return bccomp($difference, '0.000001', 6) > 0
-            || bccomp($difference, '-0.000001', 6) < 0;
+        return bccomp($difference, '0.01', 2) > 0
+            || bccomp($difference, '-0.01', 2) < 0;
     }
 
     /**
@@ -534,9 +629,9 @@ final class RegisterCollectionBlock
     private function moneyString(mixed $value): string
     {
         if (is_int($value) || is_float($value) || (is_string($value) && is_numeric($value))) {
-            return bcadd(number_format((float) $value, 6, '.', ''), '0', 6);
+            return bcadd(number_format((float) $value, 2, '.', ''), '0', 2);
         }
 
-        return '0.000000';
+        return '0.00';
     }
 }

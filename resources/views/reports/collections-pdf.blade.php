@@ -382,13 +382,13 @@
             <thead>
                 <tr>
                     <th style="width: 8%">Identificador</th>
-                    <th style="width: 15%">Factura(s)</th>
-                    <th style="width: 13%">Cliente</th>
-                    <th style="width: 10%">Cobrado por</th>
-                    <th style="width: 7%">Ciudad</th>
-                    <th style="width: 9%">Entregado Por</th>
+                    <th style="width: 19%">Factura(s) · Aplicación</th>
+                    <th style="width: 11%">Cliente</th>
+                    <th style="width: 9%">Cobrado por</th>
+                    <th style="width: 6%">Ciudad</th>
+                    <th style="width: 8%">Entregado Por</th>
                     <th style="width: 9%">Forma de pago</th>
-                    <th style="width: 10%">Id. voucher</th>
+                    <th style="width: 9%">Id. voucher</th>
                     <th style="width: 8%">Fecha / hora</th>
                     <th class="num" style="width: 7%">Monto</th>
                     <th style="width: 6%">Estado</th>
@@ -398,7 +398,7 @@
                 @foreach ($rows as $row)
                     <tr class="{{ $loop->even ? 'alt' : '' }}">
                         <td class="invoices">{{ $row['number_code'] !== '' ? $row['number_code'] : '—' }}</td>
-                        <td class="invoices">{{ $row['invoice'] !== '' ? $row['invoice'] : '—' }}</td>
+                        <td class="invoices">{{ ($row['application'] ?? '') !== '' ? $row['application'] : ($row['invoice'] !== '' ? $row['invoice'] : '—') }}</td>
                         <td>
                             @if ($row['customer'] !== '')
                                 @if ($row['cardcode'] !== '')

@@ -38,6 +38,7 @@ class CollectionEventFactory extends Factory
             'reviewed_at' => null,
             'rejection_reason' => null,
             'notes' => null,
+            'mixed_group_id' => null,
         ];
     }
 
@@ -66,6 +67,13 @@ class CollectionEventFactory extends Factory
             'status' => CollectionStatus::Rejected,
             'rejection_reason' => 'Datos del cobro inconsistentes.',
             'reviewed_at' => now(),
+        ]);
+    }
+
+    public function mixedGroup(string $mixedGroupId): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'mixed_group_id' => $mixedGroupId,
         ]);
     }
 

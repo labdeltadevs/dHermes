@@ -140,7 +140,7 @@ final class CollectionQuery
             $query->whereDate('collected_on', '<=', $filters['to']);
         }
 
-        return $query->orderByDesc('collected_on')->orderBy('id');
+        return $query->orderBy('id', 'desc');
     }
 
     /**

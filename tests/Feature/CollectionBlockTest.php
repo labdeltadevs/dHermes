@@ -117,7 +117,10 @@ it('registers one block event with one line per invoice', function () {
     $event = app(RegisterCollectionBlock::class)->handle(
         $scenario['seller'],
         [$scenario['invoiceB']->id, $scenario['invoiceA']->id],
-        collectionBlockPayload(['delivered_by_user_id' => $scenario['peer']->id]),
+        collectionBlockPayload([
+            'delivered_by_user_id' => $scenario['peer']->id,
+            'expected_total' => '1500.000000',
+        ]),
     );
 
     expect(CollectionEvent::query()->count())->toBe(1)
@@ -220,9 +223,9 @@ it('keeps the single-invoice partial flow through RegisterCollection and writes 
         $scenario['seller'],
         $scenario['invoiceA'],
         [
-            'amount' => 200,
+            'amount' => '200.25',
             'currency' => 'BOB',
-            'local_amount' => 200,
+            'local_amount' => '200.25',
             'payment_method' => PaymentMethod::Cash->value,
             'collected_on' => now()->toDateString(),
             'kind' => CollectionKind::Partial->value,
@@ -235,8 +238,34 @@ it('keeps the single-invoice partial flow through RegisterCollection and writes 
     expect($event->kind)->toBe(CollectionKind::Partial)
         ->and($event->invoiceLines)->toHaveCount(1)
         ->and($event->invoiceLines->first()?->invoice_id)->toBe($scenario['invoiceA']->id)
-        ->and((float) $event->invoiceLines->first()?->amount)->toBe(200.0);
+        ->and((float) $event->invoiceLines->first()?->amount)->toBe(200.25);
 });
+
+it('does not reject block monetary values with 3 decimal places', function (string $field) {
+    $scenario = collectionBlockScenario();
+    $this->actingAs($scenario['seller']);
+
+    $payload = collectionBlockPayload([
+        'amount' => '200.25',
+        'local_amount' => '200.25',
+    ]);
+    $payload[$field] = '200.251';
+
+    $threw = false;
+    try {
+        app(RegisterCollectionBlock::class)->handle(
+            $scenario['seller'],
+            [$scenario['invoiceA']->id, $scenario['invoiceB']->id],
+            $payload,
+        );
+    } catch (ValidationException $e) {
+        $threw = true;
+    }
+    expect($threw)->toBeFalse();
+})->with([
+    'amount',
+    'local_amount',
+]);
 
 it('registers a block from the create page with several selected invoices', function () {
     $scenario = collectionBlockScenario();
@@ -268,11 +297,11 @@ it('registers a block from the create page with several selected invoices', func
         ->and($event?->delivered_by_user_id)->toBe($scenario['peer']->id);
 });
 
-it('registers a block from the embedded form used by the create modal', function () {
+it('registers a block from the create page form', function () {
     $scenario = collectionBlockScenario();
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::collection-create', ['embedded' => true])
+    Livewire::test('pages::collection-create')
         ->assertOk()
         ->assertSee('Selecciona una o varias facturas')
         ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
@@ -297,8 +326,7 @@ it('registers a block from the embedded form used by the create modal', function
         ->set('confirmed', true)
         ->call('save')
         ->assertHasNoErrors()
-        ->assertDispatched('collection-created')
-        ->assertNoRedirect();
+        ->assertRedirect(route('collections.index'));
 
     $event = CollectionEvent::query()->first();
 
@@ -311,7 +339,7 @@ it('does not open the confirmation step without selected invoices', function () 
     $scenario = collectionBlockScenario();
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::collection-create', ['embedded' => true])
+    Livewire::test('pages::collection-create')
         ->assertOk()
         ->call('openConfirmation')
         ->assertSet('showConfirmation', false)
@@ -319,11 +347,11 @@ it('does not open the confirmation step without selected invoices', function () 
         ->assertDontSee('Confirmo que los datos del cobro son correctos');
 });
 
-it('allows selecting invoices from several customers in the embedded form', function () {
+it('allows selecting invoices from several customers in the create form', function () {
     $scenario = collectionBlockScenario();
     $this->actingAs($scenario['seller']);
 
-    Livewire::test('pages::collection-create', ['embedded' => true])
+    Livewire::test('pages::collection-create')
         ->assertOk()
         ->call('toggleInvoiceSelection', $scenario['invoiceA']->id)
         ->call('toggleInvoiceSelection', $scenario['invoiceOtherCustomer']->id)

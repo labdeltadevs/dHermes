@@ -83,8 +83,8 @@ final class RegisterCollectionBatch
                     }
 
                     $total = $group->reduce(
-                        fn (string $carry, Invoice $invoice): string => bcadd($carry, $this->moneyString($invoice->balance), 6),
-                        '0.000000',
+                        fn (string $carry, Invoice $invoice): string => bcadd($carry, $this->moneyString($invoice->balance), 2),
+                        '0.00',
                     );
 
                     $expectedTotal = $this->expectedTotal($payment);
@@ -289,10 +289,10 @@ final class RegisterCollectionBatch
     private function moneyString(mixed $value): string
     {
         if (is_int($value) || is_float($value) || (is_string($value) && is_numeric($value))) {
-            return bcadd(number_format((float) $value, 6, '.', ''), '0', 6);
+            return bcadd(number_format((float) $value, 2, '.', ''), '0', 2);
         }
 
-        return '0.000000';
+        return '0.00';
     }
 
     private function deleteStoredProof(CollectionEvent $event): void

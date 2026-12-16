@@ -190,13 +190,13 @@ it('marks invoices with pending collections in the selection step', function () 
         ->assertSee('Entiendo que podría tratarse de un cobro duplicado y aun así quiero registrarlo.');
 });
 
-it('shows the same warning in the embedded modal form', function () {
+it('shows the same warning in the create page form and registers after confirmation', function () {
     $scenario = duplicateWarningScenario();
     $this->actingAs($scenario['seller']);
 
     duplicateWarningPending($scenario, 700);
 
-    Livewire::test('pages::collection-create', ['embedded' => true])
+    Livewire::test('pages::collection-create')
         ->assertOk()
         ->call('toggleInvoiceSelection', $scenario['invoice']->id)
         ->call('openConfirmation')
@@ -210,8 +210,7 @@ it('shows the same warning in the embedded modal form', function () {
         ->set('duplicateConfirmed', true)
         ->call('save')
         ->assertHasNoErrors()
-        ->assertDispatched('collection-created')
-        ->assertNoRedirect();
+        ->assertRedirect(route('collections.index'));
 
     expect(CollectionEvent::query()->count())->toBe(2);
 });
