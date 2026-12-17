@@ -84,6 +84,8 @@ new #[Layout('layouts.app')] #[Title('Cartera')] class extends Component
 
 @php
 $money = fn (string|int|float|null $value): string => number_format((float) $value, 2, ',', '.');
+
+$hasFilters = $search !== '' || $salesRepId !== '' || $due !== '';
 @endphp
 
 <div class="space-y-5 sm:space-y-6">
@@ -99,12 +101,6 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
                 <a href="{{ route('portfolio.by-rep') }}" wire:navigate class="btn btn-outline">
                     Agrupado por vendedor
                 </a>
-            @endif
-
-            @if ($search !== '' || $salesRepId !== '' || $due !== '')
-                <button type="button" wire:click="clearFilters" class="btn btn-ghost">
-                    Limpiar filtros
-                </button>
             @endif
         </div>
     </section>
@@ -143,51 +139,44 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
         </article>
     </section>
 
-    <section class="card p-4 sm:p-5">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <div class="xl:col-span-2">
-                <label for="portfolio-search" class="label">Buscar</label>
-                <input id="portfolio-search" type="search" wire:model.live.debounce.400ms="search"
-                    placeholder="Cliente, código, documento"
-                    class="input">
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="portfolio-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,salesRepId,due,sort">
+        {{-- Buscar --}}
+        <x-filter-field id="portfolio-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Cliente, código, documento"
+            wire-loading-target="search" search-icon />
 
-            @if ($salesReps->isNotEmpty())
-                <div>
-                    <label for="portfolio-sales-rep" class="label">Vendedor</label>
-                    <select id="portfolio-sales-rep" wire:model.live="salesRepId"
-                        class="select">
-                        <option value="">Todos</option>
-                        @foreach ($salesReps as $salesRep)
-                            <option value="{{ $salesRep->id }}">{{ $salesRep->name }} · SLP {{ $salesRep->slpcode }}</option>
-                        @endforeach
-                    </select>
-                </div>
-            @endif
+        {{-- Vendedor --}}
+        @if ($salesReps->isNotEmpty())
+            <x-filter-field id="portfolio-sales-rep" label="Vendedor"
+                wire-model="salesRepId" type="select"
+                :options="$salesReps->map(fn($r) => ['value' => $r->id, 'label' => $r->name . ' · SLP ' . $r->slpcode])->values()->all()" />
+        @endif
 
-            <div>
-                <label for="portfolio-due" class="label">Vencimiento</label>
-                <select id="portfolio-due" wire:model.live="due"
-                    class="select">
-                    <option value="">Todos</option>
-                    <option value="overdue">Vencidas</option>
-                    <option value="due_soon">Próximas 7 días</option>
-                    <option value="current">Al día</option>
-                </select>
-            </div>
+        {{-- Vencimiento --}}
+        <x-filter-field id="portfolio-due" label="Vencimiento"
+            wire-model="due" type="select"
+            :options="[
+                ['value' => 'overdue', 'label' => 'Vencidas'],
+                ['value' => 'due_soon', 'label' => 'Próximas 7 días'],
+                ['value' => 'current', 'label' => 'Al día'],
+            ]" />
 
-            <div>
-                <label for="portfolio-sort" class="label">Ordenar por</label>
-                <select id="portfolio-sort" wire:model.live="sort"
-                    class="select">
-                    <option value="due_asc">Vencimiento ascendente</option>
-                    <option value="due_desc">Vencimiento descendente</option>
-                    <option value="balance_desc">Mayor saldo</option>
-                    <option value="issue_desc">Más recientes</option>
-                </select>
-            </div>
-        </div>
-    </section>
+        {{-- Ordenar --}}
+        <x-filter-field id="portfolio-sort" label="Ordenar por"
+            wire-model="sort" type="select"
+            :options="[
+                ['value' => 'due_asc', 'label' => 'Vencimiento ascendente'],
+                ['value' => 'due_desc', 'label' => 'Vencimiento descendente'],
+                ['value' => 'balance_desc', 'label' => 'Mayor saldo'],
+                ['value' => 'issue_desc', 'label' => 'Más recientes'],
+            ]" />
+    </x-filter-panel>
 
     <section class="hidden overflow-hidden card md:block">
         <div class="overflow-x-auto">

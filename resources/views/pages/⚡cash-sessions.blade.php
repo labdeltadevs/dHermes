@@ -6,6 +6,7 @@ use App\Enums\TenantRole;
 use App\Models\CashSession;
 use App\Models\TenantUser;
 use App\Queries\CashSessionQuery;
+use App\Support\Filters\PeriodPresets;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -51,6 +52,43 @@ new #[Layout('layouts.app')] #[Title('Arqueos')] class extends Component
     public function clearFilters(): void
     {
         $this->reset(['search', 'status', 'sellerId', 'currency', 'from', 'to']);
+        $this->resetPage();
+    }
+
+    // ── Presets de fecha ──
+
+    public function applyToday(): void
+    {
+        $this->from = now()->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyYesterday(): void
+    {
+        $this->from = now()->subDay()->toDateString();
+        $this->to = now()->subDay()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast7Days(): void
+    {
+        $this->from = now()->subDays(6)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast30Days(): void
+    {
+        $this->from = now()->subDays(29)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyThisMonth(): void
+    {
+        $this->from = now()->startOfMonth()->toDateString();
+        $this->to = now()->endOfMonth()->toDateString();
         $this->resetPage();
     }
 
@@ -126,6 +164,9 @@ new #[Layout('layouts.app')] #[Title('Arqueos')] class extends Component
             ->unique()
             ->values();
 
+        $presets = PeriodPresets::get($this->from, $this->to);
+        $hasActive = PeriodPresets::hasActive($presets);
+
         return $this->view()->with([
             'cashSessions' => $query->filtered($user, $filters)->paginate(25)->onEachSide(1)->withQueryString(),
             'summary' => $query->summary($user),
@@ -142,6 +183,8 @@ new #[Layout('layouts.app')] #[Title('Arqueos')] class extends Component
                 CashSessionStatus::Approved->value => 'Aprobado',
                 CashSessionStatus::Rejected->value => 'Rechazado',
             ],
+            'presets' => $presets,
+            'hasPreset' => $hasActive,
         ]);
     }
 
@@ -175,6 +218,8 @@ $statusClasses = fn (CashSessionStatus $value): string => match ($value) {
     CashSessionStatus::Approved => 'bg-brand-50 text-brand-800',
     CashSessionStatus::Rejected => 'bg-rose-50 text-rose-700',
 };
+
+$hasFilters = $search !== '' || $status !== '' || $sellerId !== '' || $currency !== '' || $from !== '' || $to !== '';
 @endphp
 
 <div class="space-y-5 sm:space-y-6">
@@ -190,13 +235,6 @@ $statusClasses = fn (CashSessionStatus $value): string => match ($value) {
                 <button type="button" wire:click="toggleOpenForm"
                     class="btn btn-dark">
                     {{ $showOpenForm ? 'Cancelar' : 'Abrir arqueo' }}
-                </button>
-            @endif
-
-            @if ($search !== '' || $status !== '' || $sellerId !== '' || $currency !== '' || $from !== '' || $to !== '')
-                <button type="button" wire:click="clearFilters"
-                    class="btn btn-outline">
-                    Limpiar filtros
                 </button>
             @endif
         </div>
@@ -285,63 +323,38 @@ $statusClasses = fn (CashSessionStatus $value): string => match ($value) {
         </div>
     </section>
 
-    <section class="card p-4 sm:p-6">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
-            <div class="xl:col-span-2">
-                <label for="cash-search" class="label">Buscar</label>
-                <input id="cash-search" type="search" wire:model.live.debounce.400ms="search"
-                    placeholder="Vendedor"
-                    class="input">
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="cash-sessions-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,status,sellerId,currency,from,to">
+        {{-- Buscar --}}
+        <x-filter-field id="cash-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Vendedor"
+            wire-loading-target="search" search-icon />
 
-            <div>
-                <label for="cash-status" class="label">Estado</label>
-                <select id="cash-status" wire:model.live="status"
-                    class="select">
-                    <option value="">Todos</option>
-                    @foreach ($statusLabels as $statusValue => $statusLabel)
-                        <option value="{{ $statusValue }}">{{ $statusLabel }}</option>
-                    @endforeach
-                </select>
-            </div>
+        {{-- Estado --}}
+        <x-filter-field id="cash-status" label="Estado"
+            wire-model="status" type="select"
+            :options="collect($statusLabels)->map(fn($label, $value) => ['value' => $value, 'label' => $label])->values()->all()" />
 
-            @if ($canApprove && $sellers->isNotEmpty())
-                <div>
-                    <label for="cash-seller" class="label">Vendedor</label>
-                    <select id="cash-seller" wire:model.live="sellerId"
-                        class="select">
-                        <option value="">Todos</option>
-                        @foreach ($sellers as $sellerMember)
-                            <option value="{{ $sellerMember->user_id }}">{{ $sellerMember->user?->name }}</option>
-                        @endforeach
-                    </select>
-                </div>
-            @endif
+        {{-- Vendedor --}}
+        @if ($canApprove && $sellers->isNotEmpty())
+            <x-filter-field id="cash-seller" label="Vendedor"
+                wire-model="sellerId" type="select"
+                :options="$sellers->map(fn($s) => ['value' => $s->user_id, 'label' => $s->user?->name ?? '—'])->values()->all()" />
+        @endif
 
-            <div>
-                <label for="cash-currency" class="label">Moneda</label>
-                <select id="cash-currency" wire:model.live="currency"
-                    class="select">
-                    <option value="">Todas</option>
-                    @foreach ($currencies as $currencyOption)
-                        <option value="{{ $currencyOption }}">{{ $currencyOption }}</option>
-                    @endforeach
-                </select>
-            </div>
+        {{-- Moneda --}}
+        <x-filter-field id="cash-currency" label="Moneda"
+            wire-model="currency" type="select"
+            :options="$currencies->map(fn($c) => ['value' => $c, 'label' => $c])->values()->all()" />
 
-            <div>
-                <label for="cash-from" class="label">Desde</label>
-                <input id="cash-from" type="date" wire:model.live="from"
-                    class="input">
-            </div>
-
-            <div>
-                <label for="cash-to" class="label">Hasta</label>
-                <input id="cash-to" type="date" wire:model.live="to"
-                    class="input">
-            </div>
-        </div>
-    </section>
+        {{-- Periodo: atajos + fechas --}}
+        <x-filter-period :from="'from'" :to="'to'" :presets="$presets" wire-targets="from,to" />
+    </x-filter-panel>
 
     <section class="hidden overflow-hidden card md:block">
         <div class="overflow-x-auto">

@@ -107,13 +107,6 @@ $subjectSummary = function (VerificationCode $code) use ($money): string {
             <h1 class="page-title">Comprobantes</h1>
             <p class="mt-1.5 text-sm text-muted">Consulta, imprime y revoca los códigos de verificación emitidos.</p>
         </div>
-
-        @if ($search !== '' || $status !== '')
-            <button type="button" wire:click="resetFilters"
-                class="btn btn-outline">
-                Limpiar filtros
-            </button>
-        @endif
     </div>
 
     @if (session('status'))
@@ -122,26 +115,30 @@ $subjectSummary = function (VerificationCode $code) use ($money): string {
         </div>
     @endif
 
-    <section class="card p-4 sm:p-5">
-        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
-            <div>
-                <label for="verification-search" class="label">Buscar</label>
-                <input id="verification-search" type="search" wire:model.live.debounce.300ms="search"
-                    placeholder="Código o identificador del comprobante"
-                    class="input">
-            </div>
+    {{-- Panel de Filtros --}}
+    @php
+        $hasFilters = $search !== '' || $status !== '';
+    @endphp
 
-            <div>
-                <label for="verification-status" class="label">Estado</label>
-                <select id="verification-status" wire:model.live="status"
-                    class="input">
-                    <option value="">Todos</option>
-                    <option value="active">Activos</option>
-                    <option value="revoked">Revocados</option>
-                </select>
-            </div>
-        </div>
-    </section>
+    <x-filter-panel id="verification-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="resetFilters"
+        wire-targets="search,status">
+        {{-- Buscar --}}
+        <x-filter-field id="verification-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Código o identificador del comprobante"
+            wire-loading-target="search" search-icon />
+
+        {{-- Estado --}}
+        <x-filter-field id="verification-status" label="Estado"
+            wire-model="status" type="select"
+            :options="[
+                ['value' => 'active', 'label' => 'Activos'],
+                ['value' => 'revoked', 'label' => 'Revocados'],
+            ]" />
+    </x-filter-panel>
 
     <section class="hidden overflow-hidden card md:block">
         <div class="overflow-x-auto">

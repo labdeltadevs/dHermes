@@ -75,6 +75,8 @@ new #[Layout('layouts.app')] #[Title('Cartera por vendedor')] class extends Comp
 
 @php
 $money = fn (string|int|float|null $value): string => number_format((float) $value, 2, ',', '.');
+
+$hasFilters = $search !== '' || $currency !== '' || $due !== '';
 @endphp
 
 <div class="space-y-5 sm:space-y-6">
@@ -90,13 +92,6 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
         </div>
 
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-            @if ($search !== '' || $currency !== '' || $due !== '')
-                <button type="button" wire:click="clearFilters"
-                    class="btn btn-outline">
-                    Limpiar filtros
-                </button>
-            @endif
-
             <a href="{{ route('portfolio') }}"
                 class="btn btn-outline">
                 Volver a Cartera
@@ -138,37 +133,31 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
         </article>
     </section>
 
-    <section class="card p-4 sm:p-6">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <div>
-                <label for="by-rep-search" class="label">Buscar vendedor</label>
-                <input id="by-rep-search" type="search" wire:model.live.debounce.400ms="search"
-                    placeholder="Nombre o SLP"
-                    class="input">
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="portfolio-by-rep-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,currency,due">
+        {{-- Buscar --}}
+        <x-filter-field id="by-rep-search" label="Buscar vendedor"
+            wire-model="search" type="search" placeholder="Nombre o SLP"
+            wire-loading-target="search" search-icon />
 
-            <div>
-                <label for="by-rep-currency" class="label">Moneda</label>
-                <select id="by-rep-currency" wire:model.live="currency"
-                    class="select">
-                    <option value="">Todas</option>
-                    @foreach ($currencies as $currencyCode)
-                        <option value="{{ $currencyCode }}">{{ $currencyCode }}</option>
-                    @endforeach
-                </select>
-            </div>
+        {{-- Moneda --}}
+        <x-filter-field id="by-rep-currency" label="Moneda"
+            wire-model="currency" type="select"
+            :options="$currencies->map(fn($c) => ['value' => $c, 'label' => $c])->values()->all()" />
 
-            <div>
-                <label for="by-rep-due" class="label">Vencimiento</label>
-                <select id="by-rep-due" wire:model.live="due"
-                    class="select">
-                    <option value="">Todos</option>
-                    <option value="overdue">Vencidas</option>
-                    <option value="current">Al día</option>
-                </select>
-            </div>
-        </div>
-    </section>
+        {{-- Vencimiento --}}
+        <x-filter-field id="by-rep-due" label="Vencimiento"
+            wire-model="due" type="select"
+            :options="[
+                ['value' => 'overdue', 'label' => 'Vencidas'],
+                ['value' => 'current', 'label' => 'Al día'],
+            ]" />
+    </x-filter-panel>
 
     <section class="hidden overflow-hidden card md:block">
         <div class="overflow-x-auto">

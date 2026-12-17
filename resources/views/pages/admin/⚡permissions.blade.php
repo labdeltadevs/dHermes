@@ -142,15 +142,34 @@ new #[Layout('layouts.app')] #[Title('Permisos')] class extends Component
                 Los cambios se auditan automáticamente.
             </p>
         </div>
-
-        <div class="flex flex-col gap-2 sm:flex-row">
-            @if ($search !== '' || $roleFilter !== '' || $groupFilter !== '')
-                <button type="button" wire:click="clearFilters" class="btn btn-ghost">
-                    Limpiar filtros
-                </button>
-            @endif
-        </div>
     </section>
+
+    {{-- Panel de Filtros (aplica a pestañas Roles y Usuarios) --}}
+    @php
+        $hasFilters = $search !== '' || $roleFilter !== '' || $groupFilter !== '';
+    @endphp
+
+    <x-filter-panel id="permissions-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,roleFilter,groupFilter">
+        {{-- Buscar --}}
+        <x-filter-field id="permissions-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Nombre o correo"
+            wire-loading-target="search" search-icon />
+
+        {{-- Rol --}}
+        <x-filter-field id="permissions-role-filter" label="Rol"
+            wire-model="roleFilter" type="select"
+            :options="collect($roles)->map(fn($r) => ['value' => $r->value, 'label' => $r->label()])->values()->all()" />
+
+        {{-- Módulo --}}
+        <x-filter-field id="permissions-group-filter" label="Módulo"
+            wire-model="groupFilter" type="select"
+            :options="collect($groups)->map(fn($g) => ['value' => $g->value, 'label' => $g->label()])->values()->all()" />
+    </x-filter-panel>
 
     <section class="card p-4 sm:p-5">
         <div class="border-b border-line mb-4">

@@ -424,30 +424,20 @@ new #[Layout('layouts.app')] #[Title('Usuarios')] class extends Component
         </div>
     </div>
 
-    <section class="card p-4 sm:p-5">
-        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            <div>
-                <label for="users-city-filter" class="label">Ciudad</label>
-                <select id="users-city-filter" wire:model.live="cityFilter"
-                    class="select">
-                    <option value="">Todas las ciudades</option>
-                    @foreach ($cities as $cityOption)
-                        <option value="{{ $cityOption }}">{{ $cityOption }}</option>
-                    @endforeach
-                    <option value="__none">Sin ciudad</option>
-                </select>
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="users-filters"
+        heading="Filtros"
+        :active-count="$cityFilter !== '' ? 1 : 0"
+        :summary="$cityFilter !== '' ? 'Ciudad: ' . ($cityFilter === '__none' ? 'Sin ciudad' : $cityFilter) : ''"
+        clear-action="clearFilters"
+        wire-targets="cityFilter">
+        {{-- Ciudad --}}
+        <x-filter-field id="users-city-filter" label="Ciudad"
+            wire-model="cityFilter" type="select"
+            :options="array_merge([['value' => '', 'label' => 'Todas las ciudades']], $cities->map(fn($c) => ['value' => $c, 'label' => $c])->values()->all(), [['value' => '__none', 'label' => 'Sin ciudad']])" />
+    </x-filter-panel>
 
-            @if ($cityFilter !== '')
-                <div class="flex items-end">
-                    <button type="button" wire:click="clearFilters" class="btn btn-outline">
-                        Limpiar filtro
-                    </button>
-                </div>
-            @endif
-        </div>
-
-        @if ($citySummary->isNotEmpty())
+    @if ($citySummary->isNotEmpty())
             <div class="mt-4">
                 <p class="text-xs font-semibold uppercase tracking-wide text-muted">Resumen por ciudad</p>
                 <ul class="mt-2 flex flex-wrap gap-2">

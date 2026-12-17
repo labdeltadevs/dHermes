@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\AuditEvent;
+use App\Support\Filters\PeriodPresets;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
@@ -42,13 +43,55 @@ new #[Layout('layouts.app')] #[Title('Auditoría')] class extends Component
         $this->resetPage();
     }
 
+    // ── Presets de fecha ──
+
+    public function applyToday(): void
+    {
+        $this->from = now()->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyYesterday(): void
+    {
+        $this->from = now()->subDay()->toDateString();
+        $this->to = now()->subDay()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast7Days(): void
+    {
+        $this->from = now()->subDays(6)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast30Days(): void
+    {
+        $this->from = now()->subDays(29)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyThisMonth(): void
+    {
+        $this->from = now()->startOfMonth()->toDateString();
+        $this->to = now()->endOfMonth()->toDateString();
+        $this->resetPage();
+    }
+
     public function render()
     {
+        $presets = PeriodPresets::get($this->from, $this->to);
+        $hasActive = PeriodPresets::hasActive($presets);
+
         return $this->view()->with([
             'events' => $this->eventsQuery()
                 ->paginate(25)
                 ->onEachSide(1)
                 ->withQueryString(),
+            'presets' => $presets,
+            'hasPreset' => $hasActive,
         ]);
     }
 
@@ -119,6 +162,8 @@ $detailValue = function (mixed $value): string {
 
     return (string) $value;
 };
+
+$hasFilters = $action !== '' || $entity !== '' || $actor !== '' || $from !== '' || $to !== '';
 @endphp
 
 <div class="space-y-5 sm:space-y-6">
@@ -132,53 +177,33 @@ $detailValue = function (mixed $value): string {
             <h1 class="page-title">Auditoría</h1>
             <p class="mt-1.5 text-sm text-muted">Consulta los eventos registrados en tu empresa. Esta vista es de solo lectura.</p>
         </div>
-
-        @if ($action !== '' || $entity !== '' || $actor !== '' || $from !== '' || $to !== '')
-            <button type="button" wire:click="clearFilters"
-                class="btn btn-outline">
-                Limpiar filtros
-            </button>
-        @endif
     </section>
 
-    <section class="card p-5 sm:p-6">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <div class="xl:col-span-2">
-                <label for="audit-action" class="label">Acción</label>
-                <input id="audit-action" type="search" wire:model.live.debounce.400ms="action"
-                    placeholder="customer.collector_assigned"
-                    class="input">
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="audit-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="action,entity,actor,from,to">
+        {{-- Acción --}}
+        <x-filter-field id="audit-action" label="Acción"
+            wire-model="action" type="search" placeholder="customer.collector_assigned"
+            wire-loading-target="action" search-icon />
 
-            <div>
-                <label for="audit-entity" class="label">Entidad</label>
-                <input id="audit-entity" type="search" wire:model.live.debounce.400ms="entity"
-                    placeholder="customer"
-                    class="input">
-            </div>
+        {{-- Entidad --}}
+        <x-filter-field id="audit-entity" label="Entidad"
+            wire-model="entity" type="search" placeholder="customer"
+            wire-loading-target="entity" search-icon />
 
-            <div>
-                <label for="audit-actor" class="label">Actor</label>
-                <input id="audit-actor" type="search" wire:model.live.debounce.400ms="actor"
-                    placeholder="Nombre, correo o ID"
-                    class="input">
-            </div>
+        {{-- Actor --}}
+        <x-filter-field id="audit-actor" label="Actor"
+            wire-model="actor" type="search" placeholder="Nombre, correo o ID"
+            wire-loading-target="actor" search-icon />
 
-            <div class="grid grid-cols-2 gap-3 sm:col-span-2 xl:col-span-1">
-                <div>
-                    <label for="audit-from" class="label">Desde</label>
-                    <input id="audit-from" type="date" wire:model.live="from"
-                        class="input">
-                </div>
-
-                <div>
-                    <label for="audit-to" class="label">Hasta</label>
-                    <input id="audit-to" type="date" wire:model.live="to"
-                        class="input">
-                </div>
-            </div>
-        </div>
-    </section>
+        {{-- Periodo: atajos + fechas --}}
+        <x-filter-period :from="'from'" :to="'to'" :presets="$presets" wire-targets="from,to" />
+    </x-filter-panel>
 
     <section class="hidden overflow-hidden card md:block">
         <div class="overflow-x-auto">

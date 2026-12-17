@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Queries\DeliveryNoteCatalogQuery;
 use App\Support\Collection\CardcodeNormalizer;
 use App\Support\Collection\DeliveredBy;
+use App\Support\Collection\InvoiceNumberList;
 use App\Support\Tenancy\CurrentTenant;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -114,6 +115,17 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
     public function updatedDeliveryNoteNumber(): void
     {
         $this->refreshDeliveryNoteLookup();
+    }
+
+    public function updatedFlashInvoiceNumber(): void
+    {
+        $this->validateOnly('flashInvoiceNumber', [
+            'flashInvoiceNumber' => ['string', 'max:1000', function ($attribute, $value, $fail) {
+                if ($value !== '' && ! InvoiceNumberList::isValid($value)) {
+                    $fail(InvoiceNumberList::VALIDATION_MESSAGE);
+                }
+            }],
+        ]);
     }
 
     private function firstAlternateMethod(string $principalMethod): string
@@ -366,7 +378,11 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
 
         $rules = [
             'amount' => ['required', 'numeric', 'gt:0'],
-            'flashInvoiceNumber' => ['required', 'string', 'max:1000'],
+            'flashInvoiceNumber' => ['required', 'string', 'max:1000', function ($attribute, $value, $fail) {
+                if (! InvoiceNumberList::isValid($value)) {
+                    $fail(InvoiceNumberList::VALIDATION_MESSAGE);
+                }
+            }],
             'flashCardcode' => ['required', 'string', 'max:1000'],
             'flashCustomerName' => ['required', 'string', 'max:1000'],
             'voucherCode' => ['nullable', 'string', 'max:64', Rule::requiredIf($paymentMethod !== PaymentMethod::Cash && $paymentMethod !== PaymentMethod::Qr)],
@@ -501,8 +517,31 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                 $this->redirectRoute('collections.index');
                 return;
             }
-            // Re-lanzar otras validaciones
-            throw $e;
+
+            // Mapear errores de las acciones (snake_case) a propiedades del formulario (camelCase)
+            $fieldMap = [
+                'flash_invoice_number' => 'flashInvoiceNumber',
+                'flash_cardcode' => 'flashCardcode',
+                'flash_customer_name' => 'flashCustomerName',
+                'collected_on' => 'collectedOn',
+                'delivery_note_number' => 'deliveryNoteNumber',
+                'alternate_payment_method' => 'alternatePaymentMethod',
+                'alternate_voucher_code' => 'alternateVoucherCode',
+                'voucher_code' => 'voucherCode',
+            ];
+
+            foreach ($fieldMap as $actionField => $formField) {
+                if (isset($e->errors()[$actionField])) {
+                    foreach ($e->errors()[$actionField] as $message) {
+                        $this->addError($formField, $message);
+                    }
+                }
+            }
+
+            // Re-lanzar si quedan errores no mapeados
+            if ($this->getErrorBag()->isEmpty()) {
+                throw $e;
+            }
         }
     }
 
@@ -1135,7 +1174,7 @@ new #[Layout('layouts.app')] #[Title('Cobro flash')] class extends Component {
                     Cancelar
                 </a>
 
-                <button type="submit" wire:loading.attr="disabled"
+                <button type="submit" wire:loading.attr="disabled" wire:target="save"
                     class="btn btn-primary min-h-[46px] w-full sm:w-auto justify-center px-6 rounded-xl
                            transition-all duration-200 hover:-translate-y-px hover:shadow-lg hover:shadow-brand-500/20 active:translate-y-0 active:scale-[0.98]
                            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 focus-visible:ring-offset-2

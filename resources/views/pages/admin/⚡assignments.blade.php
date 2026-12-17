@@ -322,22 +322,25 @@ new #[Layout('layouts.app')] #[Title('Asignaciones')] class extends Component
 };
 ?>
 
-@php
-    $selectedCount = count($selected);
-    $bulkCollectorName = $bulkCollectorId !== ''
-        ? $collectors->firstWhere('user_id', $bulkCollectorId)?->user?->name
-        : null;
-    $activeFilterLabels = array_filter([
-        $search !== '' ? 'Búsqueda: "'.$search.'"' : null,
-        match ($collectorFilter) {
-            'unassigned' => 'Sin cobrador',
-            'assigned' => 'Con cobrador',
-            default => $collectorFilter !== '' ? 'Cobrador filtrado' : null,
-        },
-        $salesRepId !== '' ? 'Vendedor filtrado' : null,
-        $active !== '' ? ($active === '1' ? 'Solo activos' : 'Solo inactivos') : null,
-    ]);
-@endphp
+<div class="space-y-5 sm:space-y-6">
+    @php
+        $selectedCount = count($selected);
+        $bulkCollectorName = $bulkCollectorId !== ''
+            ? $collectors->firstWhere('user_id', $bulkCollectorId)?->user?->name
+            : null;
+        $activeFilterLabels = array_filter([
+            $search !== '' ? 'Búsqueda: "'.$search.'"' : null,
+            match ($collectorFilter) {
+                'unassigned' => 'Sin cobrador',
+                'assigned' => 'Con cobrador',
+                default => $collectorFilter !== '' ? 'Cobrador filtrado' : null,
+            },
+            $salesRepId !== '' ? 'Vendedor filtrado' : null,
+            $active !== '' ? ($active === '1' ? 'Solo activos' : 'Solo inactivos') : null,
+        ]);
+
+        $hasFilters = $search !== '' || $collectorFilter !== '' || $salesRepId !== '' || $active !== '';
+    @endphp
 
 <div class="space-y-5 sm:space-y-6">
     <section class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -364,13 +367,6 @@ new #[Layout('layouts.app')] #[Title('Asignaciones')] class extends Component
                 </svg>
                 <span>Procesando grupo seleccionado…</span>
             </div>
-
-            @if ($search !== '' || $collectorFilter !== '' || $salesRepId !== '' || $active !== '')
-                <button type="button" wire:click="clearFilters"
-                    class="btn btn-outline">
-                    Limpiar filtros
-                </button>
-            @endif
         </div>
     </section>
 
@@ -380,101 +376,36 @@ new #[Layout('layouts.app')] #[Title('Asignaciones')] class extends Component
         </div>
     @endif
 
-    <section class="card p-5 sm:p-6">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <div class="xl:col-span-2">
-                <label for="assignments-search" class="label">Buscar</label>
-                <div class="relative">
-                    <input id="assignments-search" type="search" wire:model.live.debounce.400ms="search"
-                        placeholder="Nombre o código del cliente"
-                        class="input">
-                    <div wire:loading.delay wire:target="search"
-                        class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">
-                        <svg class="size-4 animate-spin text-muted" fill="none" viewBox="0 0 24 24"
-                            xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
-                                stroke-width="3"></circle>
-                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z">
-                            </path>
-                        </svg>
-                    </div>
-                </div>
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="assignments-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,collectorFilter,salesRepId,active">
+        {{-- Buscar --}}
+        <x-filter-field id="assignments-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Nombre o código del cliente"
+            wire-loading-target="search" search-icon />
 
-            <div>
-                <label for="assignments-collector" class="label">Cobrador</label>
-                <div class="relative">
-                    <select id="assignments-collector" wire:model.live="collectorFilter"
-                        class="input">
-                        <option value="">Todos</option>
-                        <option value="unassigned">Sin cobrador</option>
-                        <option value="assigned">Con cobrador</option>
-                        @foreach ($collectors as $collector)
-                            <option value="{{ $collector->user_id }}">{{ $collector->user->name }}</option>
-                        @endforeach
-                    </select>
-                    <div wire:loading.delay wire:target="collectorFilter"
-                        class="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2">
-                        <svg class="size-4 animate-spin text-muted" fill="none" viewBox="0 0 24 24"
-                            xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
-                                stroke-width="3"></circle>
-                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z">
-                            </path>
-                        </svg>
-                    </div>
-                </div>
-            </div>
+        {{-- Cobrador --}}
+        <x-filter-field id="assignments-collector" label="Cobrador"
+            wire-model="collectorFilter" type="select"
+            :options="array_merge([['value' => 'unassigned', 'label' => 'Sin cobrador'], ['value' => 'assigned', 'label' => 'Con cobrador']], $collectors->map(fn($c) => ['value' => $c->user_id, 'label' => $c->user->name])->values()->all())" />
 
-            <div>
-                <label for="assignments-sales-rep" class="label">Vendedor</label>
-                <div class="relative">
-                    <select id="assignments-sales-rep" wire:model.live="salesRepId"
-                        class="input">
-                        <option value="">Todos</option>
-                        @foreach ($salesReps as $salesRep)
-                            <option value="{{ $salesRep->id }}">{{ $salesRep->name }} · SLP {{ $salesRep->slpcode }}</option>
-                        @endforeach
-                    </select>
-                    <div wire:loading.delay wire:target="salesRepId"
-                        class="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2">
-                        <svg class="size-4 animate-spin text-muted" fill="none" viewBox="0 0 24 24"
-                            xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
-                                stroke-width="3"></circle>
-                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z">
-                            </path>
-                        </svg>
-                    </div>
-                </div>
-            </div>
+        {{-- Vendedor --}}
+        <x-filter-field id="assignments-sales-rep" label="Vendedor"
+            wire-model="salesRepId" type="select"
+            :options="$salesReps->map(fn($r) => ['value' => $r->id, 'label' => $r->name . ' · SLP ' . $r->slpcode])->values()->all()" />
 
-            <div>
-                <label for="assignments-active" class="label">Estado</label>
-                <div class="relative">
-                    <select id="assignments-active" wire:model.live="active"
-                        class="input">
-                        <option value="">Todos</option>
-                        <option value="1">Activos</option>
-                        <option value="0">Inactivos</option>
-                    </select>
-                    <div wire:loading.delay wire:target="active"
-                        class="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2">
-                        <svg class="size-4 animate-spin text-muted" fill="none" viewBox="0 0 24 24"
-                            xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
-                                stroke-width="3"></circle>
-                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z">
-                            </path>
-                        </svg>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <div x-data="{ bulkOpen: false, bulkMode: 'assign' }"
-            x-on:bulk-assignment-completed.window="bulkOpen = false"
-            class="mt-4 space-y-3 rounded-xl bg-canvas p-3">
+        {{-- Estado --}}
+        <x-filter-field id="assignments-active" label="Estado"
+            wire-model="active" type="select"
+            :options="[
+                ['value' => '1', 'label' => 'Activos'],
+                ['value' => '0', 'label' => 'Inactivos'],
+            ]" />
+    </x-filter-panel>
             <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div class="sm:min-w-64">
                     <label for="assignments-bulk-collector" class="label">Asignar a</label>

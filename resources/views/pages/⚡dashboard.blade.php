@@ -74,7 +74,7 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
     }
 };
 ?>
-<div class="space-y-6 sm:space-y-8 lg:space-y-10">
+<div class="space-y-4 sm:space-y-2 lg:space-y-4">
 
     <h1 class="sr-only">Inicio</h1>
 
@@ -176,14 +176,6 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
 
         $quickActions = array_values(
             array_filter([
-                $canCreateFlash
-                    ? [
-                        'label' => 'Cobro flash',
-                        'icon' => 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
-                        'route' => route('collections.flash'),
-                        'primary' => true,
-                    ]
-                    : null,
                 $canCreate
                     ? [
                         'label' => 'Cobro Regular',
@@ -191,6 +183,14 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                             'M12 8v8m-4-4h8M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1-1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z',
                         'route' => route('collections.create'),
                         'primary' => false,
+                    ]
+                    : null,
+                $canCreateFlash
+                    ? [
+                        'label' => 'Cobro flash',
+                        'icon' => 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
+                        'route' => route('collections.flash'),
+                        'primary' => true,
                     ]
                     : null,
                 [
@@ -247,7 +247,7 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
             <div class="flex min-w-0 flex-[1_1_13rem] items-center gap-2.5">
                 <span @class([
                     'relative flex size-8 shrink-0 items-center justify-center rounded-lg
-                                     text-[11px] font-bold tracking-tight ring-1 ring-inset',
+                                                                     text-[11px] font-bold tracking-tight ring-1 ring-inset',
                     'bg-brand-50 text-brand-700 ring-brand-600/10' => $hasTenant,
                     'bg-amber-50 text-amber-700 ring-amber-600/15' => !$hasTenant,
                 ]) aria-hidden="true">
@@ -296,15 +296,15 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                         <a href="{{ $action['route'] }}" wire:navigate wire:key="quick-{{ $action['label'] }}"
                             title="{{ $action['label'] }}" @class([
                                 'group inline-flex h-9 min-w-0 max-w-full items-center justify-center
-                                                         gap-1.5 rounded-lg border px-2.5 text-xs transition-all duration-150
-                                                         active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2
-                                                         focus-visible:ring-brand-500 focus-visible:ring-offset-1
-                                                         sm:h-8 sm:px-3',
+                                                                                                                 gap-1.5 rounded-lg border px-2.5 text-xs transition-all duration-150
+                                                                                                                 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2
+                                                                                                                 focus-visible:ring-brand-500 focus-visible:ring-offset-1
+                                                                                                                 sm:h-8 sm:px-3',
                                 'border-brand-800/20 bg-brand-700 font-semibold text-white
-                                                         shadow-[0_1px_2px_rgb(0_0_0/0.08)] hover:bg-brand-800' => $isPrimary,
+                                                                                                                 shadow-[0_1px_2px_rgb(0_0_0/0.08)] hover:bg-brand-800' => $isPrimary,
                                 'border-black/[0.08] bg-white font-medium text-ink
-                                                         shadow-[0_1px_2px_rgb(0_0_0/0.03)] hover:border-black/[0.15]
-                                                         hover:bg-[#FAFAF8]' => !$isPrimary,
+                                                                                                                 shadow-[0_1px_2px_rgb(0_0_0/0.03)] hover:border-black/[0.15]
+                                                                                                                 hover:bg-[#FAFAF8]' => !$isPrimary,
                                 'col-span-2' => $quickActionCount % 2 === 1 && $loop->first,
                             ])>
                             <svg @class([
@@ -444,22 +444,25 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                 </span>
             </header>
 
-            <div class="grid min-w-0 gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_15.5rem] lg:gap-5">
+            <div class="grid min-w-0 gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start lg:gap-5">
 
                 {{-- Comparativa por moneda --}}
-                <div class="min-w-0">
+                <div class="min-w-0 overflow-hidden rounded-xl border border-line bg-surface">
 
-                    {{-- Encabezados de escritorio --}}
-                    <div
-                        class="mb-1.5 hidden {{ $comparisonGrid }} gap-3 px-3.5
-                           text-[10px] font-semibold uppercase tracking-wider text-muted sm:grid">
-                        <span>Moneda</span>
-                        <span class="text-right">Hoy</span>
-                        <span class="text-right">Ayer</span>
-                        <span class="text-right">Δ</span>
-                    </div>
+                    {{-- Encabezado de columnas (escritorio) --}}
+                    @if (count($currencies) > 0)
+                        <div
+                            class="hidden items-center gap-3 border-b border-line bg-canvas/70 px-4 py-2.5
+                    text-[11px] font-medium text-muted
+                    sm:grid sm:grid-cols-[5.5rem_minmax(0,1fr)_minmax(0,1fr)_6.75rem]">
+                            <span>Moneda</span>
+                            <span class="text-right">Hoy</span>
+                            <span class="text-right">Ayer</span>
+                            <span class="text-right">Variación</span>
+                        </div>
+                    @endif
 
-                    <div class="grid gap-2">
+                    <div class="divide-y divide-line">
                         @forelse ($currencies as $currency)
                             @php
                                 $todayValue = (float) ($todayByCurrency[$currency] ?? 0);
@@ -474,72 +477,46 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                                     $delta === null => '',
                                     $delta > 0 => 'bg-emerald-50 text-emerald-700 ring-emerald-600/15',
                                     $delta < 0 => 'bg-rose-50 text-rose-700 ring-rose-600/15',
-                                    default => 'bg-black/[0.04] text-muted ring-black/[0.06]',
+                                    default => 'bg-canvas text-muted ring-line',
                                 };
                             @endphp
 
                             <div wire:key="cmp-{{ $currency }}"
-                                class="grid min-w-0 grid-cols-2 items-center gap-x-3 gap-y-2.5
-                                   rounded-xl border border-black/[0.06] bg-[#FAFAF8]/60
-                                   p-3 transition-colors hover:border-black/[0.11]
-                                   hover:bg-white sm:grid {{ $comparisonGrid }}
-                                   sm:gap-3 sm:px-3.5 sm:py-3">
-                                {{-- Moneda --}}
-                                <div
-                                    class="col-start-1 row-start-1 flex min-w-0 items-center gap-2
-                                       sm:col-start-1">
-                                    <span
-                                        class="flex size-7 shrink-0 items-center justify-center
-                                           rounded-lg border border-black/[0.06] bg-white
-                                           text-muted shadow-[0_1px_1px_rgb(0_0_0/0.03)]"
-                                        aria-hidden="true">
-                                        <svg class="size-3.5" fill="none" viewBox="0 0 24 24"
-                                            stroke="currentColor" stroke-width="1.7">
-                                            <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797
-                                               2.101c.727.198 1.453-.342 1.453-1.096V18.75
-                                               M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375
-                                               c0-.621.504-1.125 1.125-1.125H20.25M2.25
-                                               6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375
-                                               c.621 0 1.125.504 1.125 1.125v9.75c0
-                                               .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75
-                                               0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125
-                                               1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75
-                                               0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
-                                        </svg>
-                                    </span>
+                                class="grid min-w-0 grid-cols-2 items-center gap-x-3 gap-y-3 px-3.5 py-3.5
+                        transition-colors hover:bg-canvas/50
+                        sm:grid-cols-[5.5rem_minmax(0,1fr)_minmax(0,1fr)_6.75rem] sm:gap-3 sm:px-4">
 
-                                    <span class="truncate text-xs font-semibold text-ink sm:text-sm">
+                                {{-- Moneda --}}
+                                <div class="col-start-1 row-start-1 flex min-w-0 items-center sm:col-start-1">
+                                    <span
+                                        class="inline-flex max-w-full items-center truncate rounded-lg border border-line
+                                bg-canvas px-2.5 py-1 text-xs font-semibold tracking-wide text-ink">
                                         {{ $currency }}
                                     </span>
                                 </div>
 
                                 {{-- Variación --}}
-                                <div
-                                    class="col-start-2 row-start-1 justify-self-end
-                                       sm:col-start-4 sm:row-start-1">
+                                <div class="col-start-2 row-start-1 justify-self-end sm:col-start-4 sm:row-start-1">
                                     @if ($yesterdayValue > 0 && $delta !== null)
                                         <span
-                                            class="inline-flex items-center gap-1 rounded-md px-1.5
-                                               py-0.5 text-[11px] font-semibold tabular-nums
-                                               ring-1 ring-inset {{ $deltaTone }}"
+                                            class="inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5
+                                    text-xs font-medium tabular-nums ring-1 ring-inset {{ $deltaTone }}"
                                             title="Variación frente a ayer">
                                             @if ($delta > 0)
-                                                <svg class="size-3" fill="none" viewBox="0 0 24 24"
-                                                    stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18L9 11.25l4.306 4.307a11.95
-                                                         11.95 0 015.814-5.519l2.74-1.22m0
-                                                         0l-5.94-2.28m5.94 2.28l-2.28 5.941" />
+                                                <svg class="size-3 shrink-0" fill="none" viewBox="0 0 24 24"
+                                                    stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round"
+                                                        d="M4.5 19.5l15-15m0 0H8.25m11.25 0v11.25" />
                                                 </svg>
                                             @elseif ($delta < 0)
-                                                <svg class="size-3" fill="none" viewBox="0 0 24 24"
-                                                    stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 6L9 12.75l4.286 4.286a11.948
-                                                         11.948 0 004.306-6.358l2.75-1.22m0
-                                                         0l-5.94 2.28m5.94-2.28l-2.28-5.941" />
+                                                <svg class="size-3 shrink-0" fill="none" viewBox="0 0 24 24"
+                                                    stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round"
+                                                        d="M4.5 4.5l15 15m0 0V8.25m0 11.25H8.25" />
                                                 </svg>
                                             @else
-                                                <svg class="size-3" fill="none" viewBox="0 0 24 24"
-                                                    stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                                <svg class="size-3 shrink-0" fill="none" viewBox="0 0 24 24"
+                                                    stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                                                     <path stroke-linecap="round" d="M5 12h14" />
                                                 </svg>
                                             @endif
@@ -548,18 +525,10 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
                                         </span>
                                     @elseif ($todayValue > 0)
                                         <span
-                                            class="inline-flex items-center gap-1 rounded-md
-                                               bg-brand-50 px-1.5 py-0.5 text-[11px]
-                                               font-semibold text-brand-700
-                                               ring-1 ring-inset ring-brand-600/15">
-                                            <svg class="size-3" fill="none" viewBox="0 0 24 24"
-                                                stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5
-                                                     4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5
-                                                     4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5
-                                                     4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5
-                                                     4.5 0 00-3.09 3.09z" />
-                                            </svg>
+                                            class="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-brand-50
+                                    px-2 py-0.5 text-xs font-medium text-brand-700 ring-1 ring-inset ring-brand-600/15">
+                                            <span class="size-1.5 rounded-full bg-brand-600"
+                                                aria-hidden="true"></span>
                                             Nuevo
                                         </span>
                                     @else
@@ -569,54 +538,40 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
 
                                 {{-- Hoy --}}
                                 <div
-                                    class="col-start-1 row-start-2 min-w-0
-                                       sm:col-start-2 sm:row-start-1 sm:text-right">
-                                    <span
-                                        class="block text-[10px] font-medium uppercase tracking-wide text-muted sm:hidden">
-                                        Hoy
-                                    </span>
-                                    <p class="mt-0.5 text-sm font-semibold tabular-nums text-ink
-                                           [overflow-wrap:anywhere] sm:mt-0"
+                                    class="col-start-1 row-start-2 min-w-0 sm:col-start-2 sm:row-start-1 sm:text-right">
+                                    <span class="block text-[11px] text-muted sm:hidden">Hoy</span>
+                                    <p class="mt-0.5 text-base font-semibold tabular-nums text-ink
+                                [overflow-wrap:anywhere] sm:mt-0 sm:text-[15px]"
                                         title="{{ $currency }} {{ $money($todayValue) }}">
                                         {{ $money($todayValue) }}
                                     </p>
                                 </div>
 
                                 {{-- Ayer --}}
-                                <div
-                                    class="col-start-2 row-start-2 min-w-0 text-right
-                                       sm:col-start-3 sm:row-start-1">
-                                    <span
-                                        class="block text-[10px] font-medium uppercase tracking-wide text-muted sm:hidden">
-                                        Ayer
-                                    </span>
+                                <div class="col-start-2 row-start-2 min-w-0 text-right sm:col-start-3 sm:row-start-1">
+                                    <span class="block text-[11px] text-muted sm:hidden">Ayer</span>
                                     <p class="mt-0.5 text-sm tabular-nums text-muted
-                                           [overflow-wrap:anywhere] sm:mt-0"
+                                [overflow-wrap:anywhere] sm:mt-0"
                                         title="{{ $currency }} {{ $money($yesterdayValue) }}">
                                         {{ $money($yesterdayValue) }}
                                     </p>
                                 </div>
                             </div>
-
                         @empty
-                            <div
-                                class="flex flex-col items-center justify-center gap-2 rounded-xl
-                                   border border-dashed border-black/[0.10] bg-[#FAFAF8]/50
-                                   px-4 py-8 text-center">
+                            <div class="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
                                 <span
-                                    class="flex size-9 items-center justify-center rounded-full
-                                       bg-black/[0.04] text-muted"
+                                    class="flex size-10 items-center justify-center rounded-full bg-canvas text-muted"
                                     aria-hidden="true">
-                                    <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                                        stroke-width="1.7">
+                                    <svg class="size-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                                        stroke-width="1.6">
                                         <path stroke-linecap="round" stroke-linejoin="round"
                                             d="M3 13.5l4.5-4.5 4 4L21 3.5M3 21h18" />
                                     </svg>
                                 </span>
 
-                                <p class="text-sm font-medium text-ink">Sin datos para comparar</p>
-                                <p class="text-xs text-muted">
-                                    Los importes aparecerán cuando existan cobros registrados.
+                                <p class="text-sm font-medium text-ink">Todavía no hay cobros para comparar</p>
+                                <p class="max-w-xs text-xs text-muted">
+                                    A medida que se registren cobros hoy o ayer, verás el resumen por moneda aquí.
                                 </p>
                             </div>
                         @endforelse
@@ -625,86 +580,76 @@ new #[Layout('layouts.app')] #[Title('Inicio')] class extends Component {
 
                 {{-- Recibos generados --}}
                 <aside
-                    class="relative min-w-0 overflow-hidden rounded-xl border
-                       border-emerald-600/10 bg-emerald-50/60 p-4"
+                    class="flex min-w-0 flex-col justify-between rounded-xl border border-line bg-canvas/60 p-4 sm:p-5"
                     aria-labelledby="receipts-heading">
-                    <div class="pointer-events-none absolute -right-10 -top-10 size-28
-                           rounded-full bg-emerald-400/10 blur-2xl"
-                        aria-hidden="true"></div>
 
-                    <div class="relative">
+                    <div>
                         <div class="flex items-center justify-between gap-2">
-                            <h4 id="receipts-heading"
-                                class="text-[11px] font-semibold uppercase tracking-[0.08em] text-emerald-800">
+                            <h4 id="receipts-heading" class="text-xs font-semibold text-muted">
                                 Recibos generados
                             </h4>
 
                             <span
-                                class="flex size-7 items-center justify-center rounded-lg
-                                   bg-white/80 text-emerald-700 ring-1 ring-inset ring-emerald-600/10"
+                                class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-line
+                        bg-surface text-ink/70"
                                 aria-hidden="true">
-                                <svg class="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                                    stroke-width="1.8">
+                                <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                                    stroke-width="1.75">
                                     <path stroke-linecap="round" stroke-linejoin="round"
                                         d="M6 2h12v18l-3-2-3 2-3-2-3 2V2Zm3 6h6m-6 4h6" />
                                 </svg>
                             </span>
                         </div>
 
-                        <p class="mt-3 text-3xl font-semibold leading-none tracking-tight tabular-nums text-ink">
-                            {{ $num($receiptsToday) }}
-                        </p>
+                        <div class="mt-3 flex flex-wrap items-baseline gap-2.5">
+                            <p class="text-3xl font-semibold leading-none tracking-tight tabular-nums text-ink">
+                                {{ $num($receiptsToday) }}
+                            </p>
 
-                        <p class="mt-1.5 text-xs text-muted">
-                            Comprobantes emitidos hoy.
-                        </p>
-
-                        @if ($receiptsYesterday > 0)
-                            <div class="mt-3">
+                            @if ($receiptsYesterday > 0)
                                 <span
-                                    class="inline-flex items-center gap-1 rounded-md px-2 py-1
-                                       text-[11px] font-medium ring-1 ring-inset {{ $receiptsTone }}">
+                                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5
+                            text-xs font-medium tabular-nums ring-1 ring-inset {{ $receiptsTone }}">
                                     @if ($receiptsDiff > 0)
                                         <svg class="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                                            stroke-width="2" aria-hidden="true">
+                                            stroke-width="2.2" aria-hidden="true">
                                             <path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" />
                                         </svg>
-                                        +{{ $num(abs($receiptsDiff)) }} vs. ayer
+                                        +{{ $num(abs($receiptsDiff)) }}
                                     @elseif ($receiptsDiff < 0)
                                         <svg class="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                                            stroke-width="2" aria-hidden="true">
+                                            stroke-width="2.2" aria-hidden="true">
                                             <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
                                         </svg>
-                                        -{{ $num(abs($receiptsDiff)) }} vs. ayer
+                                        -{{ $num(abs($receiptsDiff)) }}
                                     @else
-                                        <svg class="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                                            stroke-width="2" aria-hidden="true">
-                                            <path stroke-linecap="round" d="M5 12h14" />
-                                        </svg>
-                                        Sin cambio vs. ayer
+                                        Igual
                                     @endif
                                 </span>
-                            </div>
-                        @endif
+                            @endif
+                        </div>
 
-                        <div class="mt-4">
-                            <div class="mb-1.5 flex items-center justify-between gap-2 text-[10px] text-muted">
-                                <span>Avance vs. ayer</span>
-                                <span class="font-medium tabular-nums text-emerald-800">
-                                    {{ $receiptsPct }}%
-                                </span>
-                            </div>
+                        <p class="mt-1.5 text-xs text-muted">
+                            Comprobantes emitidos hoy
+                        </p>
+                    </div>
 
-                            <div class="h-1.5 overflow-hidden rounded-full bg-emerald-600/10" role="progressbar"
-                                aria-label="Recibos de hoy frente a ayer" aria-valuemin="0" aria-valuemax="100"
-                                aria-valuenow="{{ $receiptsBar }}">
-                                <div class="h-full rounded-full bg-emerald-500 transition-[width] duration-500"
-                                    style="width: {{ $receiptsBar }}%"></div>
-                            </div>
+                    <div class="mt-4 border-t border-line pt-3.5">
+                        <div class="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                            <span class="text-muted">
+                                Frente a ayer
+                                <span class="tabular-nums text-ink/80">({{ $num($receiptsYesterday) }})</span>
+                            </span>
+                            <span class="font-semibold tabular-nums text-ink">
+                                {{ $receiptsPct }}%
+                            </span>
+                        </div>
 
-                            <p class="mt-1.5 text-[11px] tabular-nums text-muted">
-                                Ayer: {{ $num($receiptsYesterday) }}
-                            </p>
+                        <div class="h-2 overflow-hidden rounded-full bg-line/70" role="progressbar"
+                            aria-label="Recibos de hoy frente a ayer" aria-valuemin="0" aria-valuemax="100"
+                            aria-valuenow="{{ $receiptsBar }}">
+                            <div class="h-full rounded-full bg-emerald-500 transition-[width] duration-500"
+                                style="width: {{ $receiptsBar }}%"></div>
                         </div>
                     </div>
                 </aside>

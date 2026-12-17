@@ -80,7 +80,7 @@
     </a>
 
     <div x-data="{ accountOpen: false, adminOpen: false }" x-on:keydown.escape.window="accountOpen = false; adminOpen = false" class="min-h-dvh">
-        <header class="sticky top-0 z-30 border-b border-black/5 bg-white safe-top">
+        <header class="sticky top-0 z-30 border-b border-line/80 bg-white/95 shadow-sm backdrop-blur-xl safe-top">
             <div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
                 <div class="flex min-w-0 flex-1 items-center gap-2 lg:gap-6">
                     <a href="{{ route('dashboard') }}" wire:navigate class="group flex shrink-0 items-center gap-2.5">
@@ -88,7 +88,7 @@
                         <span class="hidden text-[15px] font-semibold tracking-tight text-ink lg:inline">dHermes</span>
                     </a>
 
-                    <nav class="hidden min-w-0 items-center gap-0.5 md:flex xl:gap-1" aria-label="Navegación principal">
+                    <nav class="hidden min-w-0 items-center gap-0.5 lg:flex xl:gap-1" aria-label="Navegación principal">
                         <a href="{{ route('dashboard') }}" wire:navigate wire:current="nav-link-active"
                             class="nav-link">
                             Inicio
@@ -114,6 +114,7 @@
                             <div class="relative ml-1" x-on:click.outside="adminOpen = false">
                                 <button type="button" x-on:click="adminOpen = ! adminOpen" :aria-expanded="adminOpen"
                                     aria-haspopup="true"
+                                    :class="adminOpen ? 'nav-link-open' : ''"
                                     class="nav-link flex items-center gap-1.5 {{ request()->routeIs('admin.*') ? 'nav-link-active' : '' }}">
                                     Administración
                                     <svg class="size-3.5 transition" :class="adminOpen ? 'rotate-180' : ''"
@@ -232,7 +233,7 @@
                     <livewire:notifications-bell />
                 </div>
 
-                <div class="hidden shrink-0 items-center gap-3 md:flex">
+                <div class="hidden shrink-0 items-center gap-3 lg:flex">
                     <button type="button" data-pwa-install hidden class="btn btn-outline btn-sm">
                         Instalar app
                     </button>
@@ -320,8 +321,10 @@
                 </div>
 
                 <button type="button" x-on:click="accountOpen = true"
-                    class="flex items-center gap-2 rounded-xl border border-line bg-surface p-1.5 pr-2.5 transition hover:border-brand-200 hover:bg-brand-50/50 md:hidden"
-                    aria-label="Abrir navegación y cuenta">
+                    class="flex items-center gap-2 rounded-xl border border-line bg-surface p-1.5 pr-2.5 transition hover:border-brand-200 hover:bg-brand-50/50 lg:hidden"
+                    aria-label="Abrir navegación y cuenta"
+                    aria-haspopup="dialog"
+                    :aria-expanded="accountOpen.toString()">
                     <span
                         class="flex size-8 items-center justify-center rounded-lg bg-gradient-to-br from-ink to-ink-soft text-xs font-semibold text-white">
                         {{ auth()->user()->initials() }}
@@ -340,7 +343,7 @@
             </div>
         </header>
 
-        <main id="contenido" class="mx-auto px-4 pb-24 pt-2 sm:px-2 sm:pt-2 md:pb-12 lg:px-8">
+        <main id="contenido" class="mx-auto px-4 pb-24 pt-4 sm:px-2 sm:pt-4 lg:pb-12 lg:px-8">
             <x-platform-impersonation-banner />
 
             @if (session('status'))
@@ -357,69 +360,68 @@
             {{ $slot }}
         </main>
 
-        <nav class="fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/85 backdrop-blur-xl backdrop-saturate-150 md:hidden"
-            aria-label="Navegación móvil">
-            <div class="mx-auto flex max-w-lg items-stretch gap-1 px-3 pt-1.5 safe-bottom">
-                <a href="{{ route('dashboard') }}" wire:navigate wire:current="tab-item-active" class="tab-item">
-                    <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                            d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V10Z" />
-                    </svg>
-                    Inicio
-                </a>
+        @php
+            $mobileTabs = [
+                [
+                    'label' => 'Inicio',
+                    'route' => route('dashboard'),
+                    'exactOnly' => true,
+                    'icon' => 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5Z',
+                ],
+                [
+                    'label' => 'Cartera',
+                    'route' => route('portfolio'),
+                    'icon' =>
+                        'M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm-2 6h18',
+                ],
+                [
+                    'label' => 'Cobros',
+                    'route' => route('receipts'),
+                    'icon' => 'M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1Zm2 5h6m-6 4h6',
+                ],
+                [
+                    'label' => 'Cobranzas',
+                    'route' => route('collections.index'),
+                    'icon' =>
+                        'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm8 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM6 12h.01M18 12h.01',
+                ],
+                [
+                    'label' => 'Arqueos',
+                    'route' => route('cash-sessions.index'),
+                    'icon' =>
+                        'M7 2.5h10a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM8.5 6.5h7v3h-7v-3ZM8.5 13.5h.01M12 13.5h.01M15.5 13.5h.01M8.5 17.5h.01M12 17.5h.01M15.5 17.5h.01',
+                ],
+            ];
+        @endphp
 
-                <a href="{{ route('portfolio') }}" wire:navigate wire:current="tab-item-active" class="tab-item">
-                    <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                            d="M4 7h16M4 12h16M4 17h10M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
-                    </svg>
-                    Cartera
-                </a>
+        <nav aria-label="Navegación móvil"
+            class="fixed inset-x-0 bottom-0 z-30 border-t border-black/[0.07] bg-white/90
+           shadow-[0_-1px_3px_rgb(0_0_0/0.04)] backdrop-blur-xl backdrop-saturate-150
+           lg:hidden">
+            <div class="mx-auto grid max-w-lg grid-flow-col auto-cols-fr px-1 pt-1.5 safe-bottom">
 
-                <a href="{{ route('receipts') }}" wire:navigate wire:current="tab-item-active" class="tab-item">
-                    <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                            d="M9 12h6m-6 4h6m2 5H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293l5.414 5.414a1 1 0 0 1 .293.707V19a2 2 0 0 1-2 2Z" />
-                    </svg>
-                    Cobros
-                </a>
+                @foreach ($mobileTabs as $tab)
+                    <a href="{{ $tab['route'] }}" wire:navigate
+                        @if (!empty($tab['exactOnly'])) wire:current.exact="tab-item-exact"
+                @else
+                    wire:current="tab-item-active"
+                    wire:current.exact="tab-item-exact" @endif
+                        class="tab-item">
+                        <span class="tab-item-icon" aria-hidden="true">
+                            <svg class="size-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                                stroke-width="1.7">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="{{ $tab['icon'] }}" />
+                            </svg>
+                        </span>
 
-                <a href="{{ route('collections.index') }}" wire:navigate wire:current="tab-item-active"
-                    class="tab-item">
-                    <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                            d="M12 6v12m-4-9h8M5 21h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2Z" />
-                    </svg>
-                    Cobranzas
-                </a>
+                        <span class="tab-item-label">{{ $tab['label'] }}</span>
+                    </a>
+                @endforeach
 
-                <a href="{{ route('cash-sessions.index') }}" wire:navigate wire:current="tab-item-active"
-                    class="tab-item">
-                    <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                            d="M4 7h16M4 12h16M4 17h10M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
-                    </svg>
-                    Arqueos
-                </a>
-
-                <button type="button" x-on:click="accountOpen = true" class="tab-item"
-                    aria-label="Abrir navegación y cuenta" aria-haspopup="dialog">
-                    <svg class="size-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-                            d="M4 4h6v6H4V4Zm10 0h6v6h-6V4ZM4 14h6v6H4v-6Zm10 0h6v6h-6v-6Z" />
-                    </svg>
-                    Más
-                </button>
             </div>
         </nav>
 
-        <div x-show="accountOpen" x-cloak class="fixed inset-0 z-40 md:hidden">
+        <div x-show="accountOpen" x-cloak class="fixed inset-0 z-40 lg:hidden">
             <div x-show="accountOpen" x-transition.opacity class="absolute inset-0 bg-ink/40 backdrop-blur-sm"
                 x-on:click="accountOpen = false"></div>
 

@@ -11,6 +11,7 @@ use App\Models\CollectionEvent;
 use App\Models\TenantUser;
 use App\Models\User;
 use App\Queries\CollectionQuery;
+use App\Support\Filters\PeriodPresets;
 use App\Support\Verification\IssueVerificationCode;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
@@ -70,6 +71,43 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
     public function clearFilters(): void
     {
         $this->reset(['search', 'status', 'sellerId', 'currency', 'from', 'to']);
+        $this->resetPage();
+    }
+
+    // ── Presets de fecha ──
+
+    public function applyToday(): void
+    {
+        $this->from = now()->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyYesterday(): void
+    {
+        $this->from = now()->subDay()->toDateString();
+        $this->to = now()->subDay()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast7Days(): void
+    {
+        $this->from = now()->subDays(6)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast30Days(): void
+    {
+        $this->from = now()->subDays(29)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyThisMonth(): void
+    {
+        $this->from = now()->startOfMonth()->toDateString();
+        $this->to = now()->endOfMonth()->toDateString();
         $this->resetPage();
     }
 
@@ -259,6 +297,9 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         $cancelEvent = $this->cancelEventId !== '' ? $query->for($user)->find($this->cancelEventId) : null;
         $actionMode = $actionEvent?->status === CollectionStatus::Pending ? 'review' : 'docnum';
 
+        $presets = PeriodPresets::get($this->from, $this->to);
+        $hasActive = PeriodPresets::hasActive($presets);
+
         return $this->view()->with([
             'events' => $query->filtered($user, $filters)->paginate(25)->onEachSide(1)->withQueryString(),
             'summary' => $query->summaryByCurrency($user, $filters),
@@ -281,6 +322,8 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                     ->values()
                 : collect(),
             'currencies' => $query->for($user)->reorder()->select('currency')->distinct()->orderBy('currency')->pluck('currency'),
+            'presets' => $presets,
+            'hasPreset' => $hasActive,
         ]);
     }
 
@@ -380,33 +423,8 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
                 </div>
             </div>
 
-            {{-- ══════════ Utilidades (Limpiar filtros + Reportes) ══════════ --}}
+            {{-- ══════════ Utilidades (Reportes) ══════════ --}}
             <div class="flex shrink-0 items-center gap-1.5">
-                @if ($hasFilters)
-                    <button type="button" wire:click="clearFilters" wire:loading.attr="disabled"
-                        wire:target="clearFilters" title="Limpiar filtros activos" aria-label="Limpiar filtros"
-                        class="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg
-                           border border-rose-200/80 bg-rose-50/60 px-2 text-xs font-medium
-                           text-rose-700 transition-all hover:border-rose-300 hover:bg-rose-50
-                           active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2
-                           focus-visible:ring-brand-500 disabled:opacity-50 sm:px-2.5">
-                        <svg wire:loading.remove wire:target="clearFilters" class="size-3.5 shrink-0" fill="none"
-                            viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-
-                        <svg wire:loading wire:target="clearFilters" class="size-3.5 shrink-0 animate-spin"
-                            fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor"
-                                stroke-width="2.5" />
-                            <path class="opacity-80" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"
-                                d="M12 3a9 9 0 019 9" />
-                        </svg>
-
-                        <span class="hidden sm:inline">Limpiar filtros</span>
-                    </button>
-                @endif
-
                 <a href="{{ route('collections.report') }}" wire:navigate
                     class="group inline-flex h-8 items-center justify-center gap-1.5 rounded-lg
                        border border-black/[0.08] bg-white px-2.5 text-xs font-medium text-ink
@@ -522,11 +540,6 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         ];
 
         $statusTotal = array_sum(array_column($statusStats, 'count'));
-
-        // ── Clases compartidas de los filtros ──
-        $fLabel = 'mb-1 block text-[11px] font-medium text-muted';
-        $fControl = 'h-10 w-full min-w-0 rounded-lg text-base md:h-9 md:text-[13px]';
-        $fTargets = 'search,status,sellerId,currency,from,to';
     @endphp
 
     {{-- ══════════ Resumen por estado + total aceptado ══════════ --}}
@@ -682,146 +695,43 @@ new #[Layout('layouts.app')] #[Title('Cobranzas')] class extends Component {
         </div>
     </section>
 
-    {{-- ══════════ Filtros ══════════ --}}
-    <section aria-labelledby="collections-filters-heading"
-        class="min-w-0 overflow-hidden rounded-2xl border border-black/[0.07]
-           bg-white shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
-        <header
-            class="flex items-center justify-between gap-2 border-b border-black/[0.06]
-               bg-[#FAFAF8]/70 px-3 py-2 sm:px-4">
-            <div class="flex min-w-0 items-center gap-2.5">
-                <span
-                    class="flex size-8 shrink-0 items-center justify-center rounded-lg
-                       bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-600/10"
-                    aria-hidden="true">
-                    <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                        stroke-width="1.7">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h9m4 0h3M4 17h3m4 0h9" />
-                        <circle cx="15" cy="7" r="2" />
-                        <circle cx="9" cy="17" r="2" />
-                    </svg>
-                </span>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="collections-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,status,sellerId,currency,from,to">
+        {{-- Buscar --}}
+        <x-filter-field id="collections-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Factura, cliente, DocNum"
+            wire-loading-target="search" search-icon />
 
-                <h2 id="collections-filters-heading" class="text-[13px] font-semibold text-ink sm:text-sm">
-                    Filtros
-                </h2>
+        {{-- Estado --}}
+        <x-filter-field id="collections-status" label="Estado"
+            wire-model="status" type="select"
+            :options="[
+                ['value' => 'pending', 'label' => 'En revisión'],
+                ['value' => 'accepted', 'label' => 'Aceptado'],
+                ['value' => 'rejected', 'label' => 'Rechazado'],
+                ['value' => 'cancelled', 'label' => 'Anulado'],
+            ]" />
 
-                @if ($hasFilters)
-                    <span
-                        class="inline-flex items-center gap-1.5 rounded-md bg-brand-50 px-1.5 py-0.5
-                           text-[10px] font-semibold text-brand-800 ring-1 ring-inset ring-brand-600/15">
-                        <span class="size-1.5 rounded-full bg-brand-500" aria-hidden="true"></span>
-                        Activos
-                    </span>
-                @endif
-            </div>
+        {{-- Vendedor --}}
+        @if ($sellers->isNotEmpty())
+            <x-filter-field id="collections-seller" label="Vendedor"
+                wire-model="sellerId" type="select"
+                :options="$sellers->map(fn($s) => ['value' => $s->id, 'label' => $s->name])->values()->all()" />
+        @endif
 
-            <span wire:loading.delay wire:target="{{ $fTargets }}" role="status"
-                class="shrink-0 text-[11px] font-medium text-muted">
-                <span class="inline-flex items-center gap-1.5">
-                    <svg class="size-3 motion-safe:animate-spin" fill="none" viewBox="0 0 24 24"
-                        aria-hidden="true">
-                        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3"
-                            class="opacity-20" />
-                        <path d="M12 3a9 9 0 019 9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-                    </svg>
-                    Actualizando…
-                </span>
-            </span>
-        </header>
+        {{-- Moneda --}}
+        <x-filter-field id="collections-currency" label="Moneda"
+            wire-model="currency" type="select"
+            :options="$currencies->map(fn($c) => ['value' => $c, 'label' => $c])->values()->all()" />
 
-        <div class="grid grid-cols-2 gap-2.5 p-3 sm:p-4 md:flex md:flex-wrap md:items-end">
-
-            {{-- Buscar --}}
-            <div class="col-span-2 min-w-0 md:flex-[2_1_14rem]">
-                <label for="collections-search" class="{{ $fLabel }}">Buscar</label>
-
-                <div class="relative">
-                    <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted"
-                        aria-hidden="true">
-                        <svg wire:loading.remove wire:target="search" class="size-4" fill="none"
-                            viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-                            <path stroke-linecap="round" stroke-linejoin="round"
-                                d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-                        </svg>
-
-                        <svg wire:loading wire:target="search" class="size-4 motion-safe:animate-spin" fill="none"
-                            viewBox="0 0 24 24">
-                            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5"
-                                class="opacity-20" />
-                            <path d="M12 3a9 9 0 019 9" stroke="currentColor" stroke-width="2.5"
-                                stroke-linecap="round" />
-                        </svg>
-                    </span>
-
-                    <input id="collections-search" type="search" wire:model.live.debounce.400ms="search"
-                        placeholder="Factura, cliente, DocNum" autocomplete="off"
-                        class="input {{ $fControl }} pl-9">
-                </div>
-            </div>
-
-            {{-- Estado --}}
-            <div class="min-w-0 md:flex-[1_1_8rem]">
-                <label for="collections-status" class="{{ $fLabel }}">Estado</label>
-                <select id="collections-status" wire:model.live="status" class="select {{ $fControl }}">
-                    <option value="">Todos</option>
-                    <option value="pending">En revisión</option>
-                    <option value="accepted">Aceptado</option>
-                    <option value="rejected">Rechazado</option>
-                    <option value="cancelled">Anulado</option>
-                </select>
-            </div>
-
-            {{-- Vendedor --}}
-            @if ($sellers->isNotEmpty())
-                <div class="min-w-0 md:flex-[1_1_8rem]">
-                    <label for="collections-seller" class="{{ $fLabel }}">Vendedor</label>
-                    <select id="collections-seller" wire:model.live="sellerId" class="select {{ $fControl }}">
-                        <option value="">Todos</option>
-                        @foreach ($sellers as $seller)
-                            <option wire:key="seller-option-{{ $seller->id }}" value="{{ $seller->id }}">
-                                {{ $seller->name }}
-                            </option>
-                        @endforeach
-                    </select>
-                </div>
-            @endif
-
-            {{-- Moneda (ocupa la fila completa en móvil si hay vendedor, para no dejar huecos) --}}
-            <div @class([
-                'min-w-0 md:flex-[1_1_8rem]',
-                'col-span-2' => $sellers->isNotEmpty(),
-            ])>
-                <label for="collections-currency" class="{{ $fLabel }}">Moneda</label>
-                <select id="collections-currency" wire:model.live="currency" class="select {{ $fControl }}">
-                    <option value="">Todas</option>
-                    @foreach ($currencies as $currencyOption)
-                        <option wire:key="currency-option-{{ $currencyOption }}" value="{{ $currencyOption }}">
-                            {{ $currencyOption }}
-                        </option>
-                    @endforeach
-                </select>
-            </div>
-
-            {{-- Periodo --}}
-            <div
-                class="col-span-2 grid min-w-0
-                   grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))]
-                   gap-2.5 md:flex-[2_1_18rem]">
-                <div class="min-w-0">
-                    <label for="collections-from" class="{{ $fLabel }}">Desde</label>
-                    <input id="collections-from" type="date" wire:model.live="from"
-                        class="input {{ $fControl }} tabular-nums">
-                </div>
-
-                <div class="min-w-0">
-                    <label for="collections-to" class="{{ $fLabel }}">Hasta</label>
-                    <input id="collections-to" type="date" wire:model.live="to"
-                        class="input {{ $fControl }} tabular-nums">
-                </div>
-            </div>
-        </div>
-    </section>
+        {{-- Periodo: atajos + fechas --}}
+        <x-filter-period :from="'from'" :to="'to'" :presets="$presets" wire-targets="from,to" />
+    </x-filter-panel>
 
     @if ($errors->has('status'))
         <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">

@@ -63,6 +63,12 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
         }
     }
 
+    public function clearFilters(): void
+    {
+        $this->reset(['search', 'status']);
+        $this->resetPage();
+    }
+
     public function create(): void
     {
         Gate::authorize('create', Tenant::class);
@@ -437,35 +443,30 @@ new #[Layout('layouts.app')] #[Title('Empresas')] class extends Component {
         />
     @endif
 
-    <!-- ===== Search & filter ===== -->
-    <section class="card p-4">
-        <div class="grid gap-3 sm:grid-cols-[1fr_12rem]">
-            <div class="relative">
-                <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-                    fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"
-                    xmlns="http://www.w3.org/2000/svg">
-                    <path stroke-linecap="round" stroke-linejoin="round"
-                        d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-                </svg>
-                <input type="search" wire:model.live.debounce.400ms="search"
-                    placeholder="Buscar por código, nombre o NIT" class="input pl-10" aria-label="Buscar empresas">
-                <div wire:loading.delay wire:target="search" class="absolute right-3 top-1/2 -translate-y-1/2">
-                    <svg class="h-4 w-4 animate-spin text-muted" fill="none" viewBox="0 0 24 24"
-                        xmlns="http://www.w3.org/2000/svg">
-                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor"
-                            stroke-width="3"></circle>
-                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z">
-                        </path>
-                    </svg>
-                </div>
-            </div>
-            <select wire:model.live="status" class="input" aria-label="Filtrar por estado">
-                <option value="">Todas</option>
-                <option value="active">Activas</option>
-                <option value="inactive">Inactivas</option>
-            </select>
-        </div>
-    </section>
+    {{-- Panel de Filtros --}}
+    @php
+        $hasFilters = $search !== '' || $status !== '';
+    @endphp
+
+    <x-filter-panel id="tenants-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,status">
+        {{-- Buscar --}}
+        <x-filter-field id="tenants-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Buscar por código, nombre o NIT"
+            wire-loading-target="search" search-icon />
+
+        {{-- Estado --}}
+        <x-filter-field id="tenants-status" label="Estado"
+            wire-model="status" type="select"
+            :options="[
+                ['value' => 'active', 'label' => 'Activas'],
+                ['value' => 'inactive', 'label' => 'Inactivas'],
+            ]" />
+    </x-filter-panel>
 
     <!-- ===== Desktop table ===== -->
     <section class="hidden overflow-hidden card md:block">

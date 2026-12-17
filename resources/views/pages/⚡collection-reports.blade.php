@@ -11,6 +11,7 @@ use App\Models\CollectionEvent;
 use App\Models\TenantUser;
 use App\Models\User;
 use App\Queries\CollectionQuery;
+use App\Support\Filters\PeriodPresets;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Layout;
@@ -187,15 +188,8 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         $fromStr = filled($this->from) ? Carbon::parse($this->from)->format('d/m/Y') : '';
         $toStr = filled($this->to) ? Carbon::parse($this->to)->format('d/m/Y') : '';
 
-        $today = now()->toDateString();
-        $yesterday = now()->subDay()->toDateString();
-        $last7From = now()->subDays(6)->toDateString();
-        $last30From = now()->subDays(29)->toDateString();
-        $thisMonthFrom = now()->startOfMonth()->toDateString();
-        $thisMonthTo = now()->endOfMonth()->toDateString();
-
-        $presets = [['label' => 'Hoy', 'action' => 'applyToday', 'active' => $this->from === $today && $this->to === $today], ['label' => 'Ayer', 'action' => 'applyYesterday', 'active' => $this->from === $yesterday && $this->to === $yesterday], ['label' => '7 días', 'action' => 'applyLast7Days', 'active' => $this->from === $last7From && $this->to === $today], ['label' => '30 días', 'action' => 'applyLast30Days', 'active' => $this->from === $last30From && $this->to === $today], ['label' => 'Este mes', 'action' => 'applyThisMonth', 'active' => $this->from === $thisMonthFrom && $this->to === $thisMonthTo]];
-        $hasPreset = collect($presets)->contains('active', true);
+        $presets = PeriodPresets::get($this->from, $this->to);
+        $hasPreset = PeriodPresets::hasActive($presets);
 
         $defaultStatus = [CollectionStatus::Accepted->value];
         $activeSelectCount = (count($this->paymentMethod) > 0 ? 1 : 0) + ($this->status !== $defaultStatus ? 1 : 0) + (count($this->sellerId) > 0 ? 1 : 0) + (count($this->city) > 0 ? 1 : 0) + (count($this->currency) > 0 ? 1 : 0);
@@ -490,209 +484,38 @@ new #[Layout('layouts.app')] #[Title('Reporte de cobranzas')] class extends Comp
         </div>
     @endif
 
-    {{-- Panel de Filtros -> Encabezado: siempre visible --}}
-    <section x-data="{ open: false }" aria-labelledby="report-filters-heading"
-        class="min-w-0 rounded-xl border border-black/[0.08] bg-white
-           shadow-[0_1px_3px_rgb(0_0_0/0.03)]">
-        <header class="flex items-center gap-2 px-3 py-1.5 sm:px-4">
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="report-filters"
+        heading="Filtros"
+        :active-count="$activeSelectCount"
+        :summary="$collapsedSummary"
+        clear-action="clearAllFilters"
+        wire-targets="paymentMethod,status,currency,sellerId,city,from,to">
+        {{-- Periodo: atajos + fechas --}}
+        <x-filter-period :from="'from'" :to="'to'" :presets="$presets" wire-targets="from,to" />
 
-            <button type="button" @click="open = !open" :aria-expanded="open.toString()"
-                aria-controls="report-filters-body"
-                class="group flex min-h-11 min-w-0 flex-1 items-center gap-2.5
-                   rounded-lg text-left focus-visible:outline-none
-                   focus-visible:ring-2 focus-visible:ring-brand-500">
-                <span
-                    class="flex h-8 w-8 shrink-0 items-center justify-center
-                       rounded-lg border border-black/[0.06] bg-[#FAFAF8]
-                       text-muted transition-colors group-hover:text-ink"
-                    aria-hidden="true">
-                    <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h9m4 0h3M4 17h3m4 0h9" />
-                        <circle cx="15" cy="7" r="2" />
-                        <circle cx="9" cy="17" r="2" />
-                    </svg>
-                </span>
+        {{-- Selectores: aprovechan el ancho real del bloque --}}
+        <div class="filter-fields">
+            <x-multi-select id="report-method" label="Método de pago" property="paymentMethod"
+                :options="$paymentMethods" :selected="$paymentMethod" />
 
-                <div
-                    class="flex min-w-0 flex-1 flex-col gap-0.5
-                        sm:flex-row sm:items-center sm:gap-3">
+            <x-multi-select id="report-status" label="Estado" property="status" :options="$statusOptions"
+                :selected="$status" />
 
-                    <div class="flex shrink-0 items-center gap-2">
-                        <h2 id="report-filters-heading" class="text-[13px] font-semibold text-ink">
-                            Filtros
-                        </h2>
+            <x-multi-select id="report-currency" label="Moneda" property="currency" :options="$currencies"
+                :selected="$currency" placeholder="Todas" />
 
-                        @if ($activeSelectCount > 0)
-                            <span
-                                class="inline-flex h-5 min-w-5 items-center justify-center
-                                   rounded-md bg-brand-50 px-1.5 text-[10px]
-                                   font-semibold tabular-nums text-brand-800"
-                                title="{{ $activeSelectCount }} filtros adicionales activos">
-                                {{ $activeSelectCount }}
-                            </span>
-                        @endif
-                    </div>
+            @if ($isApprover)
+                <x-multi-select id="report-seller" label="Vendedor" property="sellerId" :options="$sellers"
+                    :selected="$sellerId" />
 
-                    <p x-show="!open" class="min-w-0 truncate text-[11px] text-muted sm:text-xs"
-                        title="{{ $collapsedSummary ?: $fromStr . ' → ' . $toStr }}">
-                        {{ $collapsedSummary ?:
-                            (filled($fromStr) && filled($toStr)
-                                ? $fromStr . ' → ' . $toStr
-                                : 'Configurar periodo y criterios') }}
-                    </p>
-                </div>
-
-                <span class="hidden shrink-0 text-[11px] font-medium text-muted sm:block"
-                    x-text="open ? 'Click para ocultar' : 'Click para ver'"></span>
-
-                <svg class="h-4 w-4 shrink-0 text-muted transition-transform duration-200"
-                    :class="{ 'rotate-180': open }" fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                    stroke-width="1.8" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
-                </svg>
-            </button>
-
-            @if ($activeSelectCount > 0)
-                <span class="h-5 w-px shrink-0 bg-black/[0.08]" aria-hidden="true"></span>
-
-                <button type="button" wire:click="clearAllFilters" wire:loading.attr="disabled"
-                    class="min-h-11 shrink-0 rounded-lg px-2 text-[11px]
-                       font-medium text-muted transition-colors
-                       hover:bg-rose-50 hover:text-rose-700
-                       focus-visible:outline-none focus-visible:ring-2
-                       focus-visible:ring-brand-500 disabled:opacity-50">
-                    Limpiar
-                </button>
+                <x-multi-select id="report-city" label="Ciudad" property="city" :options="$cityOptions"
+                    :selected="$city" />
             @endif
-
-        </header>
-
-        {{-- Contenido: comienza colapsado --}}
-        <div id="report-filters-body" x-show="open" x-cloak x-transition.opacity.duration.150ms
-            class="border-t border-black/[0.06]">
-            <div wire:loading.class="opacity-60" class="space-y-3 p-3 transition-opacity duration-200 sm:p-4">
-                {{-- Periodo: atajos + fechas --}}
-                <div
-                    class="grid min-w-0 gap-3 rounded-lg border border-black/[0.06]
-                       bg-[#FAFAF8]/80 p-2.5
-                       xl:grid-cols-[minmax(0,1fr)_minmax(20rem,0.85fr)]
-                       xl:items-end">
-                    {{-- Atajos --}}
-                    <div class="min-w-0">
-                        <div class="mb-1.5 flex items-center gap-2">
-                            <span class="text-[11px] font-medium text-muted">
-                                Periodo
-                            </span>
-
-                            @unless ($hasPreset)
-                                <span class="text-[10px] text-muted">
-                                    · Personalizado
-                                </span>
-                            @endunless
-                        </div>
-
-                        <div role="group" aria-label="Rangos de fecha rápidos"
-                            class="flex flex-wrap items-center gap-1">
-                            @foreach ($presets as $preset)
-                                <button type="button" wire:click="{{ $preset['action'] }}"
-                                    wire:loading.attr="disabled"
-                                    aria-pressed="{{ $preset['active'] ? 'true' : 'false' }}"
-                                    @class([
-                                        'min-h-11 rounded-md border px-3 text-xs font-medium
-                                                                                                             transition-colors sm:min-h-9
-                                                                                                             focus-visible:outline-none focus-visible:ring-2
-                                                                                                             focus-visible:ring-brand-500 disabled:opacity-50',
-
-                                        'border-black/[0.10] bg-white text-ink
-                                                                                                             shadow-[0_1px_2px_rgb(0_0_0/0.04)]' =>
-                                            $preset['active'],
-
-                                        'border-transparent bg-transparent text-muted
-                                                                                                             hover:border-black/[0.06] hover:bg-white hover:text-ink' => !$preset[
-                                            'active'
-                                        ],
-                                    ])>
-                                    {{ $preset['label'] }}
-                                </button>
-                            @endforeach
-                        </div>
-                    </div>
-
-                    {{-- Fechas: juntas cuando el contenedor lo permite --}}
-                    <div
-                        class="grid min-w-0
-                           grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))]
-                           gap-2">
-                        <div class="min-w-0">
-                            <label for="report-from" class="mb-1.5 block text-[11px] font-medium text-muted">
-                                Desde
-                            </label>
-
-                            <input id="report-from" type="date" wire:model.live="from"
-                                class="block h-11 w-full min-w-0 max-w-full rounded-md
-                                   border border-black/[0.10] bg-white px-2.5 py-0
-                                   text-base tabular-nums text-ink shadow-sm
-                                   transition-colors
-                                   focus:border-brand-500 focus:outline-none
-                                   focus:ring-2 focus:ring-brand-100
-                                   sm:h-9 sm:text-xs">
-                        </div>
-
-                        <div class="min-w-0">
-                            <label for="report-to" class="mb-1.5 block text-[11px] font-medium text-muted">
-                                Hasta
-                            </label>
-
-                            <input id="report-to" type="date" wire:model.live="to"
-                                class="block h-11 w-full min-w-0 max-w-full rounded-md
-                                   border border-black/[0.10] bg-white px-2.5 py-0
-                                   text-base tabular-nums text-ink shadow-sm
-                                   transition-colors
-                                   focus:border-brand-500 focus:outline-none
-                                   focus:ring-2 focus:ring-brand-100
-                                   sm:h-9 sm:text-xs">
-                        </div>
-                    </div>
-                </div>
-
-                {{-- Selectores: aprovechan el ancho real del bloque --}}
-                <div
-                    class="grid min-w-0
-                       grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))]
-                       items-start gap-2.5
-                       [&>div]:min-w-0
-                       [&_.label]:mb-1.5
-                       [&_.label]:text-[11px]
-                       [&_.label]:font-medium
-                       [&_.label]:text-muted
-                       [&_.input]:min-h-11
-                       [&_.input]:rounded-md
-                       [&_.input]:border-black/10
-                       [&_.input]:shadow-sm
-                       sm:[&_.input]:min-h-9
-                       sm:[&_.input]:text-xs">
-                    <x-multi-select id="report-method" label="Método de pago" property="paymentMethod"
-                        :options="$paymentMethods" :selected="$paymentMethod" />
-
-                    <x-multi-select id="report-status" label="Estado" property="status" :options="$statusOptions"
-                        :selected="$status" />
-
-                    <x-multi-select id="report-currency" label="Moneda" property="currency" :options="$currencies"
-                        :selected="$currency" placeholder="Todas" />
-
-                    @if ($isApprover)
-                        <x-multi-select id="report-seller" label="Vendedor" property="sellerId" :options="$sellers"
-                            :selected="$sellerId" />
-
-                        <x-multi-select id="report-city" label="Ciudad" property="city" :options="$cityOptions"
-                            :selected="$city" />
-                    @endif
-                </div>
-            </div>
         </div>
-    </section>
+    </x-filter-panel>
 
-    {{-- Resumen ejecutivo + Totales por ciudad --}}
+{{-- Resumen ejecutivo + Totales por ciudad --}}
     @php
         $hasCities = $cityTotals->isNotEmpty();
         $cityCount = $cityTotals->count();

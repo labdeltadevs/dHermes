@@ -74,6 +74,7 @@
     }
 
     @media (min-width: 640px) {
+
         input,
         select,
         textarea {
@@ -98,6 +99,7 @@
 }
 
 @layer components {
+
     /* ---------- Superficies ---------- */
     .card {
         @apply rounded-2xl border border-line bg-surface shadow-card;
@@ -113,7 +115,8 @@
     }
 
     .btn-primary {
-        @apply bg-brand-500 text-ink shadow-[0_8px_20px_-10px_rgba(255,106,36,0.9)] hover:bg-brand-400 active:bg-brand-600;
+        @apply bg-brand-500 text-ink hover:bg-brand-400 active:bg-brand-600;
+        box-shadow: 0 8px 20px -10px rgba(255, 106, 36, 0.9);
     }
 
     .btn-dark {
@@ -211,19 +214,12 @@
 
     /* ---------- Navegacion ---------- */
     .nav-link {
-        @apply shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium text-muted transition hover:bg-black/[0.04] hover:text-ink;
+        @apply inline-flex min-h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-3 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-white/70 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50;
     }
 
-    .nav-link-active {
-        @apply bg-brand-50 text-brand-700 hover:bg-brand-100 hover:text-brand-800;
-    }
-
-    .tab-item {
-        @apply flex min-h-16 flex-1 flex-col items-center justify-center gap-1 rounded-2xl px-1 text-[9px] font-medium leading-tight tracking-tight text-muted transition min-[380px]:text-[10px];
-    }
-
-    .tab-item-active {
-        @apply bg-brand-50 text-brand-700;
+    .nav-link-active,
+    .nav-link-open {
+        @apply bg-white text-brand-800 shadow-sm ring-1 ring-inset ring-line;
     }
 
     .divider {
@@ -232,6 +228,60 @@
 
     .empty-state {
         @apply rounded-2xl border border-dashed border-line bg-surface px-4 py-12 text-center;
+    }
+
+    .tab-item {
+        @apply relative flex min-h-12 min-w-0 flex-1 select-none flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-[10px] font-medium leading-tight tracking-tight text-muted transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500 motion-reduce:transition-none sm:text-[11px];
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    .tab-item-icon {
+        @apply flex h-7 w-full max-w-[3.25rem] items-center justify-center rounded-full transition-all duration-200 motion-reduce:transition-none;
+    }
+
+    .tab-item-label {
+        @apply block max-w-full truncate;
+    }
+
+    .tab-item:active .tab-item-icon {
+        @apply scale-95 bg-black/[0.05];
+    }
+
+    .tab-item-active {
+        @apply text-brand-800;
+    }
+
+    .tab-item-active .tab-item-icon {
+        @apply bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-600/10;
+    }
+
+    .tab-item-active .tab-item-icon svg {
+        stroke-width: 1.9;
+    }
+
+    .tab-item-active .tab-item-label {
+        @apply font-semibold;
+    }
+
+    .tab-item-exact {
+        @apply text-brand-900;
+    }
+
+    .tab-item-exact::before {
+        content: '';
+        @apply absolute top-0 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-brand-600;
+    }
+
+    .tab-item-exact .tab-item-icon {
+        @apply bg-brand-700 text-white shadow-sm ring-1 ring-brand-800/10;
+    }
+
+    .tab-item-exact .tab-item-icon svg {
+        stroke-width: 2.1;
+    }
+
+    .tab-item-exact .tab-item-label {
+        @apply font-bold;
     }
 }
 
@@ -243,7 +293,141 @@
     padding-top: env(safe-area-inset-top);
 }
 
-@utility no-scrollbar {
+/* ---------- Paneles de filtros ---------- */
+    .filter-panel {
+        @apply min-w-0 rounded-xl border border-black/[0.08] bg-white shadow-[0_1px_3px_rgb(0_0_0/0.03)];
+    }
+
+    .filter-toggle {
+        @apply flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500;
+    }
+
+    .filter-toggle-icon {
+        @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-black/[0.06] bg-[#FAFAF8] text-muted transition-colors;
+    }
+
+    .filter-toggle:hover .filter-toggle-icon,
+    .filter-toggle:focus-visible .filter-toggle-icon {
+        @apply text-ink;
+    }
+
+    .filter-title {
+        @apply text-[13px] font-semibold text-ink sm:text-sm;
+    }
+
+    .filter-count {
+        @apply inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-brand-50 px-1.5 text-[10px] font-semibold tabular-nums text-brand-800;
+    }
+
+    .filter-summary {
+        @apply min-w-0 truncate text-[11px] text-muted sm:text-xs;
+    }
+
+    .filter-hint {
+        @apply hidden shrink-0 text-[11px] font-medium text-muted sm:block;
+    }
+
+    .filter-chevron {
+        @apply h-4 w-4 shrink-0 text-muted transition-transform duration-200;
+    }
+
+    .filter-divider {
+        @apply h-5 w-px shrink-0 bg-black/[0.08];
+    }
+
+    .filter-clear {
+        @apply min-h-11 shrink-0 rounded-lg px-2 text-[11px] font-medium text-muted transition-colors hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:opacity-50;
+    }
+
+    .filter-body {
+        @apply border-t border-black/[0.06];
+    }
+
+    .filter-body-inner {
+        @apply space-y-3 p-3 transition-opacity duration-200 sm:p-4;
+    }
+
+    .filter-period {
+        @apply grid min-w-0 gap-3 rounded-lg border border-black/[0.06] bg-[#FAFAF8]/80 p-2.5 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,0.85fr)] xl:items-end;
+    }
+
+    .filter-period-presets {
+        @apply min-w-0;
+    }
+
+    .filter-period-label {
+        @apply mb-1.5 flex items-center gap-2 text-[11px] font-medium text-muted;
+    }
+
+    .filter-period-hint {
+        @apply text-[10px] text-muted;
+    }
+
+    .filter-preset-group {
+        @apply flex flex-wrap items-center gap-1;
+    }
+
+    .filter-preset {
+        @apply min-h-11 rounded-md border px-3 text-xs font-medium transition-colors sm:min-h-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:opacity-50;
+    }
+
+    .filter-preset-inactive {
+        @apply border-transparent bg-transparent text-muted hover:border-black/[0.06] hover:bg-white hover:text-ink;
+    }
+
+    .filter-preset-active {
+        @apply border-black/[0.10] bg-white text-ink shadow-[0_1px_2px_rgb(0_0_0/0.04)];
+    }
+
+    .filter-period-dates {
+        @apply grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-2;
+    }
+
+    .filter-date-field {
+        @apply min-w-0;
+    }
+
+    .filter-date-label {
+        @apply mb-1.5 block text-[11px] font-medium text-muted;
+    }
+
+    .filter-date-input {
+        @apply block h-11 w-full min-w-0 max-w-full rounded-md border border-black/[0.10] bg-white px-2.5 py-0 text-base tabular-nums text-ink shadow-sm transition-colors focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100 sm:h-9 sm:text-xs;
+    }
+
+    .filter-fields {
+        @apply grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] items-start gap-2.5 [&>div]:min-w-0;
+    }
+
+    .filter-field {
+        @apply min-w-0;
+    }
+
+    .filter-field-label {
+        @apply mb-1.5 block text-[11px] font-medium text-muted;
+    }
+
+    .filter-field-input {
+        @apply min-h-11 rounded-md border-black/10 shadow-sm sm:min-h-9 sm:text-xs;
+    }
+
+    .filter-search-wrapper {
+        @apply relative;
+    }
+
+    .filter-search-icon {
+        @apply pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted;
+    }
+
+    .filter-search-loading {
+        @apply absolute right-3 top-1/2 -translate-y-1/2;
+    }
+
+    .filter-search-input {
+        @apply block min-h-11 w-full rounded-md border border-black/10 bg-white py-2.5 pr-10 pl-9 text-base text-ink outline-none shadow-sm transition placeholder:text-muted focus:border-brand-400 focus:ring-4 focus:ring-brand-500/15 sm:min-h-9 sm:text-xs;
+    }
+
+    @utility no-scrollbar {
     scrollbar-width: none;
 
     &::-webkit-scrollbar {

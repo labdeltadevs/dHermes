@@ -5,6 +5,7 @@ use App\Enums\TenantRole;
 use App\Models\Receipt;
 use App\Models\SalesRep;
 use App\Queries\ReceiptQuery;
+use App\Support\Filters\PeriodPresets;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Layout;
@@ -45,6 +46,43 @@ new #[Layout('layouts.app')] #[Title('Cobros')] class extends Component
         $this->resetPage();
     }
 
+    // ── Presets de fecha ──
+
+    public function applyToday(): void
+    {
+        $this->from = now()->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyYesterday(): void
+    {
+        $this->from = now()->subDay()->toDateString();
+        $this->to = now()->subDay()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast7Days(): void
+    {
+        $this->from = now()->subDays(6)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyLast30Days(): void
+    {
+        $this->from = now()->subDays(29)->toDateString();
+        $this->to = now()->toDateString();
+        $this->resetPage();
+    }
+
+    public function applyThisMonth(): void
+    {
+        $this->from = now()->startOfMonth()->toDateString();
+        $this->to = now()->endOfMonth()->toDateString();
+        $this->resetPage();
+    }
+
     public function render()
     {
         $user = auth()->user();
@@ -59,6 +97,9 @@ new #[Layout('layouts.app')] #[Title('Cobros')] class extends Component
         $filters = $this->filters();
         $query = app(ReceiptQuery::class)->filtered($user, $filters);
 
+        $presets = PeriodPresets::get($this->from, $this->to);
+        $hasActive = PeriodPresets::hasActive($presets);
+
         return $this->view()->with([
             'receipts' => $query->paginate(25)->onEachSide(1)->withQueryString(),
             'summary' => app(ReceiptQuery::class)->summaryByCurrency($user, $filters),
@@ -68,6 +109,8 @@ new #[Layout('layouts.app')] #[Title('Cobros')] class extends Component
             'isSeller' => $isSeller,
             'sellerName' => $isSeller ? ($membership->salesRep?->name ?? $user->name) : null,
             'sellerSlpcode' => $isSeller ? $membership->salesRep?->slpcode : null,
+            'presets' => $presets,
+            'hasPreset' => $hasActive,
         ]);
     }
 
@@ -94,6 +137,8 @@ new #[Layout('layouts.app')] #[Title('Cobros')] class extends Component
 
 @php
 $money = fn (string|int|float|null $value): string => number_format((float) $value, 2, ',', '.');
+
+$hasFilters = $search !== '' || $salesRepId !== '' || $from !== '' || $to !== '';
 @endphp
 
 <div class="space-y-5 sm:space-y-6">
@@ -103,13 +148,6 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
             <h1 class="page-title">Cobros</h1>
             <p class="page-subtitle">Comprobantes de cobro registrados en SAP.</p>
         </div>
-
-        @if ($search !== '' || $salesRepId !== '' || $from !== '' || $to !== '')
-            <button type="button" wire:click="clearFilters"
-                class="btn btn-outline">
-                Limpiar filtros
-            </button>
-        @endif
     </section>
 
     <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -130,51 +168,37 @@ $money = fn (string|int|float|null $value): string => number_format((float) $val
         </article>
     </section>
 
-    <section class="card p-4 sm:p-6">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <div class="xl:col-span-2">
-                <label for="receipts-search" class="label">Buscar</label>
-                <input id="receipts-search" type="search" wire:model.live.debounce.400ms="search"
-                    placeholder="Cliente, código, comprobante"
-                    class="input">
-            </div>
+    {{-- Panel de Filtros --}}
+    <x-filter-panel id="receipts-filters"
+        heading="Filtros"
+        :active-count="$hasFilters ? 1 : 0"
+        :summary="$hasFilters ? 'Filtros activos' : ''"
+        clear-action="clearFilters"
+        wire-targets="search,salesRepId,from,to,sort">
+        {{-- Buscar --}}
+        <x-filter-field id="receipts-search" label="Buscar"
+            wire-model="search" type="search" placeholder="Cliente, código, comprobante"
+            wire-loading-target="search" search-icon />
 
-            @if ($salesReps->isNotEmpty())
-                <div>
-                    <label for="receipts-sales-rep" class="label">Vendedor</label>
-                    <select id="receipts-sales-rep" wire:model.live="salesRepId"
-                        class="select">
-                        <option value="">Todos</option>
-                        @foreach ($salesReps as $salesRep)
-                            <option value="{{ $salesRep->id }}">{{ $salesRep->name }} · SLP {{ $salesRep->slpcode }}</option>
-                        @endforeach
-                    </select>
-                </div>
-            @endif
+        {{-- Vendedor --}}
+        @if ($salesReps->isNotEmpty())
+            <x-filter-field id="receipts-sales-rep" label="Vendedor"
+                wire-model="salesRepId" type="select"
+                :options="$salesReps->map(fn($r) => ['value' => $r->id, 'label' => $r->name . ' · SLP ' . $r->slpcode])->values()->all()" />
+        @endif
 
-            <div>
-                <label for="receipts-from" class="label">Desde</label>
-                <input id="receipts-from" type="date" wire:model.live="from"
-                    class="input">
-            </div>
+        {{-- Periodo: atajos + fechas --}}
+        <x-filter-period :from="'from'" :to="'to'" :presets="$presets" wire-targets="from,to" />
 
-            <div>
-                <label for="receipts-to" class="label">Hasta</label>
-                <input id="receipts-to" type="date" wire:model.live="to"
-                    class="input">
-            </div>
-
-            <div>
-                <label for="receipts-sort" class="label">Ordenar por</label>
-                <select id="receipts-sort" wire:model.live="sort"
-                    class="select">
-                    <option value="receipt_date_desc">Fecha descendente</option>
-                    <option value="receipt_date_asc">Fecha ascendente</option>
-                    <option value="total_desc">Mayor monto</option>
-                </select>
-            </div>
-        </div>
-    </section>
+        {{-- Ordenar --}}
+        <x-filter-field id="receipts-sort" label="Ordenar por"
+            wire-model="sort" type="select"
+            :options="[
+                ['value' => 'receipt_date_desc', 'label' => 'Fecha descendente'],
+                ['value' => 'receipt_date_asc', 'label' => 'Fecha ascendente'],
+                ['value' => 'total_desc', 'label' => 'Mayor monto'],
+            ]" />
+    </x-filter-panel>
 
     <section class="hidden overflow-hidden card md:block">
         <div class="overflow-x-auto">

@@ -190,6 +190,14 @@ it('offers the configured payment methods on the flash page', function () {
         ->assertSee('Otros');
 });
 
+it('disables the flash submit button while saving', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-flash')
+        ->assertSee('type="submit" wire:loading.attr="disabled" wire:target="save"', false);
+});
+
 it('rejects flash collections dated in the future', function () {
     $scenario = flashScenario();
     $this->actingAs($scenario['seller']);
@@ -635,4 +643,109 @@ it('forbids admin without the flash permission by default', function () {
 
     expect(fn () => app(RegisterFlashCollection::class)->handle($admin, flashPayload()))
         ->toThrow(AuthorizationException::class);
+});
+
+it('rejects flash invoice number with hyphen as separator on the action', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    expect(fn () => app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['flash_invoice_number' => '12233-12234']),
+    ))->toThrow(ValidationException::class);
+
+    expect(CollectionEvent::query()->count())->toBe(0);
+});
+
+it('accepts flash invoice numbers separated by comma on the action', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    $event = app(RegisterFlashCollection::class)->handle(
+        $scenario['seller'],
+        flashPayload(['flash_invoice_number' => '12233,12234']),
+    );
+
+    expect($event->flash_invoice_number)->toBe('12233,12234');
+});
+
+it('shows validation error on the flash page for hyphen-separated invoice numbers', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-flash')
+        ->set('amount', '100')
+        ->set('flashInvoiceNumber', '12233-12234')
+        ->set('flashCardcode', 'CLI-001')
+        ->set('flashCustomerName', 'Cliente Prueba')
+        ->set('collectedOn', now()->toDateString())
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasErrors('flashInvoiceNumber');
+
+    expect(CollectionEvent::query()->count())->toBe(0);
+});
+
+it('accepts comma-separated invoice numbers on the flash page', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-flash')
+        ->set('amount', '100')
+        ->set('flashInvoiceNumber', '12233,12234')
+        ->set('flashCardcode', 'CLI-001')
+        ->set('flashCustomerName', 'Cliente Prueba')
+        ->set('collectedOn', now()->toDateString())
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertRedirect(route('collections.index'));
+
+    $event = CollectionEvent::query()->where('flash_invoice_number', '12233,12234')->firstOrFail();
+
+    expect($event->flash_invoice_number)->toBe('12233,12234');
+});
+
+it('validates flash invoice number format on blur via save attempt', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    // Enviar valor inválido y validar sin guardar (con solo campos requeridos mínimos)
+    Livewire::test('pages::collection-flash')
+        ->set('flashInvoiceNumber', '12233-12234')
+        ->set('flashCardcode', 'CLI-001')
+        ->set('flashCustomerName', 'Cliente Prueba')
+        ->call('save')
+        ->assertHasErrors('flashInvoiceNumber');
+
+    Livewire::test('pages::collection-flash')
+        ->set('flashInvoiceNumber', '12233,12234')
+        ->set('flashCardcode', 'CLI-001')
+        ->set('flashCustomerName', 'Cliente Prueba')
+        ->set('amount', '10')
+        ->set('collectedOn', now()->toDateString())
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasNoErrors('flashInvoiceNumber');
+});
+
+it('shows validation error on the flash page with alternate for hyphen-separated invoice numbers', function () {
+    $scenario = flashScenario();
+    $this->actingAs($scenario['seller']);
+
+    Livewire::test('pages::collection-flash')
+        ->set('amount', '60')
+        ->set('flashInvoiceNumber', '12233-12234')
+        ->set('flashCardcode', 'CLI-001')
+        ->set('flashCustomerName', 'Cliente Prueba')
+        ->set('paymentMethod', PaymentMethod::Cash->value)
+        ->set('withAlternate', true)
+        ->set('alternatePaymentMethod', PaymentMethod::Qr->value)
+        ->set('alternateAmount', '40')
+        ->set('collectedOn', now()->toDateString())
+        ->set('confirmed', true)
+        ->call('save')
+        ->assertHasErrors('flashInvoiceNumber');
+
+    expect(CollectionEvent::query()->count())->toBe(0);
 });
