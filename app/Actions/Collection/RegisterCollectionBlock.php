@@ -50,8 +50,22 @@ final class RegisterCollectionBlock
         abort_if($tenantId === null, 403);
 
         // Generar clave de idempotencia si no viene (solo en formularios web)
+        // Recuperar la clave de idempotencia enviada por el formulario.
+        if ($idempotencyKey === '') {
+            $idempotencyKey = (string) ($data['idempotency_key'] ?? '');
+        }
+
+        // Generar una clave cuando el formulario no proporciona una.
         if ($idempotencyKey === '') {
             $idempotencyKey = bin2hex(random_bytes(32));
+        }
+
+        // Convertir la clave a UUID v5 cuando no sea un UUID válido.
+        if (!\Ramsey\Uuid\Uuid::isValid($idempotencyKey)) {
+            $idempotencyKey = \Ramsey\Uuid\Uuid::uuid5(
+                \Ramsey\Uuid\Uuid::NAMESPACE_OID,
+                'dhermes:collection:'.$idempotencyKey
+            )->toString();
         }
 
         // Normalizar importes a 2 decimales ANTES de validación (evita que valores

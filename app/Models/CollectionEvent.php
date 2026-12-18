@@ -79,6 +79,7 @@ use Illuminate\Support\Collection;
     'voucher_code',
     'voucher_item',
     'mixed_group_id',
+    'idempotency_key',
     'proof_disk',
     'proof_path',
     'proof_original_name',
